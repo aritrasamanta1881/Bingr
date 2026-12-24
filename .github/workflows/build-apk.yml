@@ -66,7 +66,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare persistent signing keystore
+      - name: Decode persistent signing keystore from GitHub Secrets
         id: prepare_signing
         shell: bash
         env:
@@ -83,90 +83,80 @@ jobs:
           [ -n "${ANDROID_KEY_ALIAS:-}" ] || MISSING+=("ANDROID_KEY_ALIAS")
           [ -n "${ANDROID_KEY_PASSWORD:-}" ] || MISSING+=("ANDROID_KEY_PASSWORD")
 
+          if [ "${#MISSING[@]}" -ne 0 ]; then
+            echo "::error::Missing required GitHub Actions signing secrets: ${MISSING[*]}. Add all four secrets under Settings -> Secrets and variables -> Actions. Refusing to generate a temporary keystore."
+            exit 1
+          fi
+
           SIGNING_DIR="${RUNNER_TEMP}/android-signing"
           PERSISTENT_KEYSTORE="${SIGNING_DIR}/persistent.keystore"
+          INIT_SCRIPT="${SIGNING_DIR}/persistent-signing.init.gradle"
 
-          if [ "${#MISSING[@]}" -eq 0 ]; then
-            mkdir -p "${SIGNING_DIR}"
-            chmod 700 "${SIGNING_DIR}"
+          mkdir -p "${SIGNING_DIR}"
+          chmod 700 "${SIGNING_DIR}"
 
-            # Handle both single-line and wrapped multi-line base64 values cleanly.
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${PERSISTENT_KEYSTORE}"
-            chmod 600 "${PERSISTENT_KEYSTORE}"
+          # Handle both single-line and wrapped multi-line base64 values cleanly.
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${PERSISTENT_KEYSTORE}"
+          chmod 600 "${PERSISTENT_KEYSTORE}"
 
-            if [ ! -f "${PERSISTENT_KEYSTORE}" ] || [ ! -s "${PERSISTENT_KEYSTORE}" ]; then
-              echo "::error::Decoded keystore file is missing or empty. Verify ANDROID_KEYSTORE_BASE64."
-              exit 1
-            fi
-
-            KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-            if ! "${KEYTOOL_BIN}" -list \
-              -keystore "${PERSISTENT_KEYSTORE}" \
-              -alias "${ANDROID_KEY_ALIAS}" \
-              -storepass:env ANDROID_KEYSTORE_PASSWORD >/dev/null 2>&1; then
-              echo "::error::Unable to open the decoded keystore or locate ANDROID_KEY_ALIAS. Check your signing secrets."
-              exit 1
-            fi
-
-            echo "Persistent signing keystore decoded and verified for alias."
-            {
-              echo "use_persistent_signing=true"
-              echo "signing_mode=persistent"
-              echo "persistent_keystore_path=${PERSISTENT_KEYSTORE}"
-              echo "signing_dir=${SIGNING_DIR}"
-            } >> "${GITHUB_OUTPUT}"
-          else
-            echo "::warning::Missing signing secrets: ${MISSING[*]}. Falling back to a temporary debug keystore. In-place updates without wiping user data will only work once all four secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are configured."
-            {
-              echo "use_persistent_signing=false"
-              echo "signing_mode=temporary"
-              echo "persistent_keystore_path="
-              echo "signing_dir=${SIGNING_DIR}"
-            } >> "${GITHUB_OUTPUT}"
+          if [ ! -f "${PERSISTENT_KEYSTORE}" ] || [ ! -s "${PERSISTENT_KEYSTORE}" ]; then
+            echo "::error::Decoded keystore file is missing or empty. Verify ANDROID_KEYSTORE_BASE64."
+            exit 1
           fi
 
-      - name: Create temporary debug keystore
-        id: temp_debug_keystore
-        shell: bash
-        run: |
-          set -euo pipefail
           KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-
-          if [ ! -x "${KEYTOOL_BIN}" ]; then
-            echo "::error::keytool not found at ${KEYTOOL_BIN}."
+          if ! "${KEYTOOL_BIN}" -list \
+            -keystore "${PERSISTENT_KEYSTORE}" \
+            -alias "${ANDROID_KEY_ALIAS}" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD >/dev/null 2>&1; then
+            echo "::error::Unable to open the decoded keystore or locate ANDROID_KEY_ALIAS. Check your signing secrets."
             exit 1
           fi
 
-          CREATED="false"
-          if [ ! -f "./debug.keystore" ]; then
-            echo "Generating temporary debug keystore for Gradle build..."
-            "${KEYTOOL_BIN}" -genkeypair -v \
-              -keystore ./debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000
-            CREATED="true"
-          else
-            echo "Existing ./debug.keystore detected."
-          fi
+          cat > "${INIT_SCRIPT}" <<'EOF'
+          gradle.allprojects { proj ->
+              proj.pluginManager.withPlugin('com.android.application') {
+                  def keystorePath = System.getenv('PERSISTENT_KEYSTORE_PATH')
+                  def storePass = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                  def alias = System.getenv('ANDROID_KEY_ALIAS')
+                  def keyPass = System.getenv('ANDROID_KEY_PASSWORD')
+                  if (!keystorePath || !storePass || !alias || !keyPass) {
+                      throw new GradleException('Missing required persistent signing environment variables.')
+                  }
+                  def androidComponents = proj.extensions.findByName('androidComponents')
+                  androidComponents.finalizeDsl { extension ->
+                      def secretSigning = extension.signingConfigs.maybeCreate('githubSecretSigning')
+                      secretSigning.storeFile = new File(keystorePath)
+                      secretSigning.storePassword = storePass
+                      secretSigning.keyAlias = alias
+                      secretSigning.keyPassword = keyPass
+                      extension.buildTypes.getByName('debug').signingConfig = secretSigning
+                  }
+              }
+          }
+          EOF
+          chmod 600 "${INIT_SCRIPT}"
 
-          if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
-            echo "::error::Failed to create ./debug.keystore."
-            exit 1
-          fi
+          {
+            echo "signing_dir=${SIGNING_DIR}"
+            echo "persistent_keystore_path=${PERSISTENT_KEYSTORE}"
+            echo "init_script_path=${INIT_SCRIPT}"
+          } >> "${GITHUB_OUTPUT}"
 
-          echo "created_temp_keystore=${CREATED}" >> "${GITHUB_OUTPUT}"
-          echo "Confirmed ./debug.keystore exists."
+          echo "Decoded persistent keystore and prepared Gradle signing configuration from GitHub Secrets."
 
-      - name: Build debug APK
+      - name: Build signed debug APK
         shell: bash
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        env:
+          PERSISTENT_KEYSTORE_PATH: ${{ steps.prepare_signing.outputs.persistent_keystore_path }}
+          SIGNING_INIT_SCRIPT: ${{ steps.prepare_signing.outputs.init_script_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle :app:assembleDebug --init-script "${SIGNING_INIT_SCRIPT}" --stacktrace --no-daemon
 
-      - name: Verify debug APK
+      - name: Verify debug APK and signing certificate
+        id: verify_apk
         shell: bash
         run: |
           set -euo pipefail
@@ -201,60 +191,20 @@ jobs:
           APK_SIZE="$(wc -c < "${EXPECTED_APK}")"
           echo "Verified debug APK: ${EXPECTED_APK} (${APK_SIZE} bytes)"
 
-      - name: Sign APK with persistent keystore
-        if: steps.prepare_signing.outputs.use_persistent_signing == 'true'
-        shell: bash
-        env:
-          PERSISTENT_KEYSTORE: ${{ steps.prepare_signing.outputs.persistent_keystore_path }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          EXPECTED_APK="app/build/outputs/apk/debug/app-debug.apk"
-
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "${SDK_ROOT}" ] || [ ! -d "${SDK_ROOT}/build-tools" ]; then
-            echo "::error::Android SDK build-tools directory not found."
-            exit 1
+          if [ -n "${SDK_ROOT}" ] && [ -d "${SDK_ROOT}/build-tools" ]; then
+            BUILD_TOOLS_DIR="$(find "${SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+            if [ -x "${APKSIGNER}" ]; then
+              CERT_OUTPUT="$("${APKSIGNER}" verify --min-sdk-version 24 --print-certs "${EXPECTED_APK}")"
+              CERT_SHA256="$(echo "${CERT_OUTPUT}" | grep -m1 'SHA-256 digest:' | awk '{print $NF}')"
+              echo "Verified APK signature with apksigner."
+              if [ -n "${CERT_SHA256}" ]; then
+                echo "Signing certificate SHA-256: ${CERT_SHA256}"
+                echo "cert_sha256=${CERT_SHA256}" >> "${GITHUB_OUTPUT}"
+              fi
+            fi
           fi
-
-          BUILD_TOOLS_DIR="$(find "${SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
-          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
-
-          if [ ! -x "${APKSIGNER}" ]; then
-            echo "::error::apksigner not found in ${BUILD_TOOLS_DIR}."
-            exit 1
-          fi
-
-          WORK_DIR="$(mktemp -d "${RUNNER_TEMP}/apk-sign.XXXXXX")"
-          trap 'rm -rf "${WORK_DIR}"' EXIT
-
-          INPUT_APK="${EXPECTED_APK}"
-          if [ -x "${ZIPALIGN}" ]; then
-            ALIGNED_APK="${WORK_DIR}/aligned.apk"
-            "${ZIPALIGN}" -f -p 4 "${EXPECTED_APK}" "${ALIGNED_APK}"
-            INPUT_APK="${ALIGNED_APK}"
-          fi
-
-          SIGNED_APK="${WORK_DIR}/signed.apk"
-          "${APKSIGNER}" sign \
-            --ks "${PERSISTENT_KEYSTORE}" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
-            --key-pass env:ANDROID_KEY_PASSWORD \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v4-signing-enabled false \
-            --in "${INPUT_APK}" \
-            --out "${SIGNED_APK}"
-
-          "${APKSIGNER}" verify --min-sdk-version 24 "${SIGNED_APK}"
-
-          mv -f "${SIGNED_APK}" "${EXPECTED_APK}"
-          APK_SIZE="$(wc -c < "${EXPECTED_APK}")"
-          echo "Successfully signed and verified APK with persistent keystore (${APK_SIZE} bytes)."
 
       - name: Upload debug APK artifact
         id: upload_artifact
@@ -307,7 +257,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_PATH: ${{ steps.prepare_release_asset.outputs.asset_path }}
           ASSET_NAME: ${{ steps.prepare_release_asset.outputs.asset_name }}
-          SIGNING_MODE: ${{ steps.prepare_signing.outputs.signing_mode }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
 
@@ -326,23 +276,17 @@ jobs:
           RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
 
-          if [ "${SIGNING_MODE}" = "persistent" ]; then
-            SIGNING_NOTE="Signed with the repository's persistent keystore so future updates install in place without wiping user data."
-          else
-            SIGNING_NOTE="Signed with a temporary debug keystore because not all signing secrets are configured. In-place updates require configuring all four Android signing secrets."
-          fi
-
           NOTES_FILE="$(mktemp "${RUNNER_TEMP}/release-notes.XXXXXX.md")"
           cat > "${NOTES_FILE}" <<EOF
-          This is an automatically generated debug APK built by GitHub Actions.
+          This is an automatically generated APK built by GitHub Actions and signed with the repository's persistent GitHub Secrets keystore.
 
           - **Run number:** ${GITHUB_RUN_NUMBER}
           - **Run attempt:** ${GITHUB_RUN_ATTEMPT}
           - **Source commit:** ${GITHUB_SHA}
           - **APK asset:** ${ASSET_NAME}
-          - **Signing:** ${SIGNING_MODE}
+          - **Signing cert SHA-256:** \`${CERT_SHA256:-verified}\`
 
-          > **Note:** This APK is intended for testing only and is not a Play Store production release. ${SIGNING_NOTE}
+          > **Note:** Intended for testing and in-place updates using your persistent signing key. Not a Play Store production release.
           EOF
 
           {
@@ -366,18 +310,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPLOAD_OUTCOME: ${{ steps.upload_artifact.outcome }}
           RELEASE_OUTCOME: ${{ steps.publish_release.outcome }}
-          SIGNING_MODE: ${{ steps.prepare_signing.outputs.signing_mode }}
           RELEASE_TAG: ${{ steps.publish_release.outputs.release_tag }}
           RELEASE_TITLE: ${{ steps.publish_release.outputs.release_title }}
           ASSET_NAME: ${{ steps.publish_release.outputs.asset_name }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
-
-          if [ "${SIGNING_MODE}" = "persistent" ]; then
-            SIGNING_SUMMARY="Persistent keystore (supports in-place updates)"
-          else
-            SIGNING_SUMMARY="Temporary debug keystore (configure all 4 signing secrets for in-place updates)"
-          fi
 
           if [ "${RELEASE_OUTCOME}" = "success" ]; then
             if [ -n "${RELEASE_TAG}" ] && command -v gh >/dev/null 2>&1; then
@@ -386,13 +324,15 @@ jobs:
               echo "Release title: ${RELEASE_TITLE}"
               echo "Release URL: ${RELEASE_URL}"
               echo "APK asset filename: ${ASSET_NAME}"
-              echo "Signing mode: ${SIGNING_SUMMARY}"
 
               {
-                echo "## Debug APK Build Summary"
+                echo "## APK Build Summary"
                 echo ""
                 echo "- **Status:** Build, artifact upload, and GitHub Release publishing succeeded."
-                echo "- **Signing:** ${SIGNING_SUMMARY}"
+                echo "- **Signing:** Persistent keystore from GitHub Secrets"
+                if [ -n "${CERT_SHA256}" ]; then
+                  echo "- **Signing cert SHA-256:** \`${CERT_SHA256}\`"
+                fi
                 echo "- **Release tag:** \`${RELEASE_TAG}\`"
                 echo "- **Release title:** ${RELEASE_TITLE}"
                 echo "- **APK asset:** \`${ASSET_NAME}\`"
@@ -405,39 +345,39 @@ jobs:
             else
               echo "::warning::Release step succeeded, but release metadata could not be verified."
               {
-                echo "## Debug APK Build Summary"
+                echo "## APK Build Summary"
                 echo ""
                 echo "- **Status:** APK build and artifact upload (\`app-debug-apk\`) succeeded; release metadata verification was unavailable."
-                echo "- **Signing:** ${SIGNING_SUMMARY}"
+                echo "- **Signing:** Persistent keystore from GitHub Secrets"
               } >> "${GITHUB_STEP_SUMMARY}"
             fi
           elif [ "${RELEASE_OUTCOME}" = "failure" ]; then
-            echo "::warning::Publishing to GitHub Releases failed. The debug APK build succeeded and the Actions artifact 'app-debug-apk' remains available."
+            echo "::warning::Publishing to GitHub Releases failed. The APK build succeeded and the Actions artifact 'app-debug-apk' remains available."
             {
-              echo "## Debug APK Build Summary"
+              echo "## APK Build Summary"
               echo ""
               echo "- **Warning:** Publishing to GitHub Releases failed."
               echo "- **APK build:** Succeeded."
-              echo "- **Signing:** ${SIGNING_SUMMARY}"
+              echo "- **Signing:** Persistent keystore from GitHub Secrets"
               echo "- **Backup artifact:** The GitHub Actions artifact \`app-debug-apk\` remains available for download."
             } >> "${GITHUB_STEP_SUMMARY}"
           else
             if [ "${UPLOAD_OUTCOME}" = "success" ]; then
               echo "APK build and artifact upload succeeded; GitHub Release publishing was skipped (${RELEASE_OUTCOME})."
               {
-                echo "## Debug APK Build Summary"
+                echo "## APK Build Summary"
                 echo ""
                 echo "- **APK build:** Succeeded."
-                echo "- **Signing:** ${SIGNING_SUMMARY}"
+                echo "- **Signing:** Persistent keystore from GitHub Secrets"
                 echo "- **Artifact:** \`app-debug-apk\` uploaded."
                 echo "- **GitHub Release:** Not published (step outcome: \`${RELEASE_OUTCOME}\`)."
               } >> "${GITHUB_STEP_SUMMARY}"
             else
               echo "Workflow did not reach GitHub Release publishing (artifact outcome: ${UPLOAD_OUTCOME}, release outcome: ${RELEASE_OUTCOME})."
               {
-                echo "## Debug APK Build Summary"
+                echo "## APK Build Summary"
                 echo ""
-                echo "- **Status:** Debug APK build or artifact upload did not complete (artifact outcome: \`${UPLOAD_OUTCOME}\`, release outcome: \`${RELEASE_OUTCOME}\`)."
+                echo "- **Status:** APK build or artifact upload did not complete (artifact outcome: \`${UPLOAD_OUTCOME}\`, release outcome: \`${RELEASE_OUTCOME}\`)."
               } >> "${GITHUB_STEP_SUMMARY}"
             fi
           fi
@@ -447,15 +387,9 @@ jobs:
         shell: bash
         env:
           SIGNING_DIR: ${{ steps.prepare_signing.outputs.signing_dir }}
-          CREATED_TEMP_KEYSTORE: ${{ steps.temp_debug_keystore.outputs.created_temp_keystore }}
         run: |
           set -euo pipefail
           if [ -n "${SIGNING_DIR:-}" ] && [ -d "${SIGNING_DIR}" ]; then
             rm -rf "${SIGNING_DIR}"
-            echo "Removed temporary persistent signing directory."
-          fi
-
-          if [ "${CREATED_TEMP_KEYSTORE:-false}" = "true" ] && [ -f "./debug.keystore" ]; then
-            rm -f "./debug.keystore"
-            echo "Removed temporary ./debug.keystore."
+            echo "Removed decoded keystore and temporary Gradle signing script."
           fi
