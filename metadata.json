@@ -1,0 +1,6 @@
+{
+  "name": "Bingr",
+  "description": "Native Android WebView app for Bingr that automatically discovers and opens the working live Bingr URL from https://bingr.fans/ with mirror failover, native OS back navigation, fullscreen media playback, and offline recovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

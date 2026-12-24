@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Bingr</string>
+    <string name="bingr_logo_description">Bingr logo</string>
+    <string name="splash_finding_url">Finding live Bingr address…</string>
+    <string name="splash_checking_mirrors">Checking working mirror…</string>
+    <string name="splash_opening_host">Opening %1$s…</string>
+    <string name="splash_loading_subtitle">Loading Bingr…</string>
+    <string name="offline_title">No internet connection</string>
+    <string name="offline_message">Check your Wi-Fi or mobile data connection to continue browsing Bingr.</string>
+    <string name="error_title">Unable to reach Bingr</string>
+    <string name="error_message">Could not find a working Bingr address from bingr.fans right now. Try again in a moment.</string>
+    <string name="error_no_live_url">No reachable address returned by bingr.fans.</string>
+    <string name="action_retry">Try again</string>
+    <string name="action_open_browser">Open bingr.fans</string>
+    <string name="toast_download_started">Opening download…</string>
+    <string name="status_offline_banner">Offline — waiting for connection</string>
+</resources>
