@@ -14,6 +14,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,6 +24,7 @@ import androidx.core.net.toUri
 fun configureBingrWebView(
     webView: WebView,
     isOnline: Boolean,
+    adBlocker: BingrAdBlocker,
     callbacks: BingrWebViewCallbacks,
 ) {
     val cookieManager = CookieManager.getInstance()
@@ -46,7 +48,7 @@ fun configureBingrWebView(
         useWideViewPort = true
         loadWithOverviewMode = true
         mediaPlaybackRequiresUserGesture = false
-        javaScriptCanOpenWindowsAutomatically = true
+        javaScriptCanOpenWindowsAutomatically = false
         setSupportMultipleWindows(false)
         allowFileAccess = false
         allowContentAccess = true
@@ -69,12 +71,38 @@ fun configureBingrWebView(
     webView.overScrollMode = View.OVER_SCROLL_ALWAYS
 
     webView.webViewClient = object : WebViewClient() {
+        override fun shouldInterceptRequest(
+            view: WebView?,
+            request: WebResourceRequest?,
+        ): WebResourceResponse? {
+            if (request == null || request.isForMainFrame) {
+                return super.shouldInterceptRequest(view, request)
+            }
+            val url = request.url?.toString()
+            if (adBlocker.shouldBlockSubresource(url = url, isMainFrame = false)) {
+                return BingrAdBlocker.emptyWebResourceResponse()
+            }
+            return super.shouldInterceptRequest(view, request)
+        }
+
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?,
         ): Boolean {
             val uri = request?.url ?: return false
-            return handleUrlNavigation(view?.context, uri, callbacks.onLaunchExternalIntent)
+            val decision = adBlocker.evaluateNavigation(
+                url = uri.toString(),
+                isMainFrame = request.isForMainFrame,
+                hasUserGesture = request.hasGesture(),
+            )
+            return when (decision) {
+                NavigationDecision.ALLOW -> false
+                NavigationDecision.BLOCK -> true
+                NavigationDecision.ALLOW_EXTERNAL -> {
+                    launchAllowedExternalUri(view?.context, uri, callbacks.onLaunchExternalIntent)
+                    true
+                }
+            }
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -148,6 +176,16 @@ fun configureBingrWebView(
             callbacks.onExitFullscreen()
         }
 
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: android.os.Message?,
+        ): Boolean {
+            // Prevent pop-up tabs and ad windows from hijacking the WebView
+            return false
+        }
+
         override fun onShowFileChooser(
             webView: WebView?,
             filePathCallback: ValueCallback<Array<Uri>>?,
@@ -184,18 +222,13 @@ private fun resolveMobileUserAgent(context: Context): String {
     }
 }
 
-private fun handleUrlNavigation(
+private fun launchAllowedExternalUri(
     context: Context?,
     uri: Uri,
     onLaunchExternalIntent: (Intent) -> Unit,
-): Boolean {
+) {
+    if (context == null) return
     val scheme = uri.scheme?.lowercase().orEmpty()
-    if (scheme == "http" || scheme == "https") {
-        return false
-    }
-
-    if (context == null) return true
-
     if (scheme == "intent") {
         runCatching {
             val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
@@ -206,14 +239,11 @@ private fun handleUrlNavigation(
                 onLaunchExternalIntent(Intent(Intent.ACTION_VIEW, fallbackUrl.toUri()))
             }
         }
-        return true
+        return
     }
-
     runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        onLaunchExternalIntent(intent)
+        onLaunchExternalIntent(Intent(Intent.ACTION_VIEW, uri))
     }
-    return true
 }
 
 data class BingrWebViewCallbacks(

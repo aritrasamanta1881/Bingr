@@ -14,4 +14,14 @@
     <string name="action_open_browser">Open bingr.fans</string>
     <string name="toast_download_started">Opening download…</string>
     <string name="status_offline_banner">Offline — waiting for connection</string>
+    <string name="adblock_settings_button">Ad &amp; pop-up blocker settings</string>
+    <string name="adblock_sheet_title">Ad &amp; Pop-up Blocker</string>
+    <string name="adblock_status_active_count">Active · %1$d blocked this session</string>
+    <string name="adblock_status_paused">Paused — ads and pop-ups are allowed</string>
+    <string name="adblock_toggle_label">Block ads, pop-ups &amp; redirects</string>
+    <string name="adblock_media_note">Allows video streams (.m3u8, .mp4, .ts), subtitles (.vtt, .srt), and player embeds so playback stays smooth.</string>
+    <string name="adblock_action_reload">Reload page</string>
+    <string name="adblock_action_done">Done</string>
+    <string name="adblock_toast_enabled">Ad blocker enabled</string>
+    <string name="adblock_toast_disabled">Ad blocker disabled</string>
 </resources>

@@ -5,10 +5,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,8 +22,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,18 +43,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,16 +79,22 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 @Composable
 fun BingrLogoMark(
@@ -465,6 +489,287 @@ fun BingrOfflineBanner(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Freely draggable floating shield control that users can place anywhere inside the safe screen area.
+ * Positions are persisted as normalized (0f..1f) fractions so placement adapts across rotations and sizes.
+ */
+@Composable
+fun BingrAdBlockFloatingButton(
+    isEnabled: Boolean,
+    xFraction: Float,
+    yFraction: Float,
+    onPositionChanged: (Float, Float) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val buttonSizeDp = 48.dp
+    val edgeMarginDp = 12.dp
+
+    val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    var isDragging by remember { mutableStateOf(false) }
+    var currentXFraction by remember(xFraction) { mutableFloatStateOf(xFraction.coerceIn(0f, 1f)) }
+    var currentYFraction by remember(yFraction) { mutableFloatStateOf(yFraction.coerceIn(0f, 1f)) }
+
+    val scale by animateFloatAsState(
+        targetValue = if (isDragging) 1.12f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "shield_drag_scale",
+    )
+    val elevation by animateDpAsState(
+        targetValue = if (isDragging) 8.dp else 3.dp,
+        animationSpec = tween(140),
+        label = "shield_drag_elevation",
+    )
+
+    val containerColor = MaterialTheme.colorScheme.surface.copy(
+        alpha = if (isDragging) 0.94f else 0.78f,
+    )
+    val borderColor = if (isDragging) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    }
+    val iconTint = if (isEnabled) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+    ) {
+        val marginPx = with(density) { edgeMarginDp.toPx() }
+        val buttonSizePx = with(density) { buttonSizeDp.toPx() }
+        val maxOffsetX = (constraints.maxWidth - buttonSizePx - marginPx * 2f).coerceAtLeast(0f)
+        val maxOffsetY = (constraints.maxHeight - buttonSizePx - marginPx * 2f).coerceAtLeast(0f)
+
+        val latestMaxOffsetX by rememberUpdatedState(maxOffsetX)
+        val latestMaxOffsetY by rememberUpdatedState(maxOffsetY)
+
+        val offsetXPx = marginPx + currentXFraction * maxOffsetX
+        val offsetYPx = marginPx + currentYFraction * maxOffsetY
+
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = containerColor,
+            tonalElevation = elevation,
+            shadowElevation = elevation,
+            modifier = Modifier
+                .offset { IntOffset(offsetXPx.roundToInt(), offsetYPx.roundToInt()) }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .border(
+                    width = if (isDragging) 1.25.dp else 0.75.dp,
+                    color = borderColor,
+                    shape = CircleShape,
+                )
+                .minimumInteractiveComponentSize()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val rangeX = latestMaxOffsetX
+                            val rangeY = latestMaxOffsetY
+                            if (rangeX > 0f) {
+                                currentXFraction =
+                                    (currentXFraction + dragAmount.x / rangeX).coerceIn(0f, 1f)
+                            }
+                            if (rangeY > 0f) {
+                                currentYFraction =
+                                    (currentYFraction + dragAmount.y / rangeY).coerceIn(0f, 1f)
+                            }
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            latestOnPositionChanged(currentXFraction, currentYFraction)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            latestOnPositionChanged(currentXFraction, currentYFraction)
+                        },
+                    )
+                }
+                .testTag("adblock_settings_button"),
+        ) {
+            Box(
+                modifier = Modifier.size(buttonSizeDp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                    contentDescription = stringResource(R.string.adblock_settings_button),
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BingrAdBlockSheet(
+    isEnabled: Boolean,
+    blockedCount: Int,
+    onToggle: (Boolean) -> Unit,
+    onReloadPage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier.size(44.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = if (isEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.adblock_sheet_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isEnabled) {
+                            stringResource(R.string.adblock_status_active_count, blockedCount)
+                        } else {
+                            stringResource(R.string.adblock_status_paused)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.adblock_toggle_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    )
+                    Switch(
+                        checked = isEnabled,
+                        onCheckedChange = onToggle,
+                        modifier = Modifier.testTag("adblock_toggle_switch"),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = stringResource(R.string.adblock_media_note),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(
+                    onClick = onReloadPage,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("adblock_reload_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.adblock_action_reload),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("adblock_done_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.adblock_action_done),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }

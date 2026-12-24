@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun BingrScreen(
@@ -61,14 +62,50 @@ fun BingrScreen(
 
     val downloadStartedMsg = stringResource(R.string.toast_download_started)
     val unavailableErrorMsg = stringResource(R.string.error_no_live_url)
+    val adBlockEnabledMsg = stringResource(R.string.adblock_toast_enabled)
+    val adBlockDisabledMsg = stringResource(R.string.adblock_toast_disabled)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedTargetUrl by remember { mutableStateOf<String?>(null) }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var showAdBlockSheet by remember { mutableStateOf(false) }
 
     val networkMonitor = remember(context) { NetworkMonitor(context) }
     val urlResolver = remember(context) { BingrUrlResolver(context) }
+    val adBlockPrefs = remember(context) { BingrAdBlockPreferences(context) }
+    val initialShieldPosition = remember(adBlockPrefs) { adBlockPrefs.getShieldPosition() }
+    var shieldXFraction by remember { mutableStateOf(initialShieldPosition.first) }
+    var shieldYFraction by remember { mutableStateOf(initialShieldPosition.second) }
+    val adBlocker = remember {
+        val initialEnabled = adBlockPrefs.isAdBlockEnabled()
+        BingrAdBlocker(initialEnabled = initialEnabled).also { blocker ->
+            blocker.onBlockedCountChanged = { count ->
+                scope.launch(Dispatchers.Main.immediate) {
+                    viewModel.onBlockedCountChanged(count)
+                }
+            }
+        }
+    }
+
+    // Load persisted toggle state and assets/adblock_hosts.txt off the main thread
+    LaunchedEffect(adBlocker) {
+        val savedEnabled = adBlockPrefs.isAdBlockEnabled()
+        adBlocker.setEnabled(savedEnabled)
+        viewModel.setAdBlockEnabled(savedEnabled)
+        withContext(Dispatchers.IO) {
+            adBlocker.loadHostsFromAssets(context)
+        }
+    }
+
+    // Keep dynamically resolved Bingr hosts allowed inside the ad blocker
+    LaunchedEffect(uiState.candidates, uiState.activeHost) {
+        val hosts = buildList {
+            uiState.activeHost?.let(::add)
+            uiState.candidates.forEach { add(it.host) }
+        }
+        adBlocker.updateAllowedBingrHosts(hosts)
+    }
 
     fun flushCookiesAsync() {
         scope.launch(Dispatchers.IO) {
@@ -83,7 +120,9 @@ fun BingrScreen(
                 onPhaseChanged = viewModel::onResolutionPhaseChanged,
             )
             if (resolved != null) {
-                // Force reload even if the resolved URL matches a previously failed URL
+                adBlocker.updateAllowedBingrHosts(
+                    listOf(resolved.activeHost) + resolved.candidates.map { it.host },
+                )
                 lastLoadedTargetUrl = null
                 viewModel.onUrlResolved(resolved)
             } else {
@@ -174,6 +213,7 @@ fun BingrScreen(
                 }
             },
             onEnterFullscreen = { view, callback ->
+                showAdBlockSheet = false
                 fullscreenView = view
                 fullscreenCallback = callback
                 viewModel.onFullscreenVideoChanged(true)
@@ -201,6 +241,7 @@ fun BingrScreen(
     // Properly clean up WebView when leaving composition
     DisposableEffect(Unit) {
         onDispose {
+            adBlocker.onBlockedCountChanged = null
             webViewRef?.apply {
                 stopLoading()
                 destroy()
@@ -245,7 +286,7 @@ fun BingrScreen(
                 )
             },
         ) { _ ->
-            // Overlay layout ensures progress bar & offline banner never cause WebView relayout/jumps
+            // Overlay layout ensures progress bar, offline banner & shield pill never cause WebView relayout
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -267,6 +308,7 @@ fun BingrScreen(
                             configureBingrWebView(
                                 webView = this,
                                 isOnline = networkMonitor.isCurrentlyOnline(),
+                                adBlocker = adBlocker,
                                 callbacks = callbacks,
                             )
                             webViewRef = this
@@ -292,6 +334,28 @@ fun BingrScreen(
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
+                // Freely draggable floating ad-blocker toggle button (hidden on splash, error, and fullscreen video)
+                AnimatedVisibility(
+                    visible = !uiState.isInitialSplashVisible &&
+                        uiState.loadError == null &&
+                        !uiState.isInFullscreenVideo,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    BingrAdBlockFloatingButton(
+                        isEnabled = uiState.isAdBlockEnabled,
+                        xFraction = shieldXFraction,
+                        yFraction = shieldYFraction,
+                        onPositionChanged = { x, y ->
+                            shieldXFraction = x
+                            shieldYFraction = y
+                            adBlockPrefs.saveShieldPosition(x, y)
+                        },
+                        onClick = { showAdBlockSheet = true },
+                    )
+                }
+
                 // Smooth crossfade for branded offline / error recovery view
                 AnimatedVisibility(
                     visible = uiState.loadError != null,
@@ -307,6 +371,30 @@ fun BingrScreen(
                     )
                 }
             }
+        }
+
+        if (showAdBlockSheet) {
+            BingrAdBlockSheet(
+                isEnabled = uiState.isAdBlockEnabled,
+                blockedCount = uiState.blockedCount,
+                onToggle = { enabled ->
+                    adBlocker.setEnabled(enabled)
+                    adBlockPrefs.setAdBlockEnabled(enabled)
+                    viewModel.setAdBlockEnabled(enabled)
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            message = if (enabled) adBlockEnabledMsg else adBlockDisabledMsg,
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                },
+                onReloadPage = {
+                    showAdBlockSheet = false
+                    webViewRef?.reload()
+                },
+                onDismiss = { showAdBlockSheet = false },
+            )
         }
 
         // Branded Bingr splash screen while resolving and loading the live Bingr address

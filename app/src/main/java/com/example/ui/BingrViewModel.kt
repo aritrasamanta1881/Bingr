@@ -29,6 +29,8 @@ data class BingrUiState(
     val loadError: WebLoadError? = null,
     val isInFullscreenVideo: Boolean = false,
     val siteFavicon: Bitmap? = null,
+    val isAdBlockEnabled: Boolean = true,
+    val blockedCount: Int = 0,
 )
 
 class BingrViewModel : ViewModel() {
@@ -250,6 +252,18 @@ class BingrViewModel : ViewModel() {
     fun onFullscreenVideoChanged(inFullscreen: Boolean) {
         if (_uiState.value.isInFullscreenVideo != inFullscreen) {
             _uiState.update { it.copy(isInFullscreenVideo = inFullscreen) }
+        }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        if (_uiState.value.isAdBlockEnabled != enabled) {
+            _uiState.update { it.copy(isAdBlockEnabled = enabled) }
+        }
+    }
+
+    fun onBlockedCountChanged(count: Int) {
+        if (_uiState.value.blockedCount != count) {
+            _uiState.update { it.copy(blockedCount = count) }
         }
     }
 }
