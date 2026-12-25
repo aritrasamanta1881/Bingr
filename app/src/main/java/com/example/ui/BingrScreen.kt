@@ -381,6 +381,7 @@ fun BingrScreen(
                     adBlocker.setEnabled(enabled)
                     adBlockPrefs.setAdBlockEnabled(enabled)
                     viewModel.setAdBlockEnabled(enabled)
+                    webViewRef?.let { BingrCosmeticFilter.applyTo(it, enabled) }
                     scope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
                         snackbarHostState.showSnackbar(

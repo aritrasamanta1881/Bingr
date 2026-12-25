@@ -120,6 +120,9 @@ fun configureBingrWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
+            if (view != null) {
+                BingrCosmeticFilter.applyTo(view, adBlocker.isEnabled())
+            }
             callbacks.onPageFinished(url, view?.canGoBack() == true)
             callbacks.onFlushCookiesAsync()
         }
