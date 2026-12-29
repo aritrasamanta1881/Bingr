@@ -23,6 +23,7 @@ data class BingrUiState(
     val resolutionPhase: BingrResolutionPhase = BingrResolutionPhase.RESOLVING_DIRECTORY,
     val hasCompletedInitialLoad: Boolean = false,
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
     val isInitialSplashVisible: Boolean = true,
     val canGoBack: Boolean = false,
     val isOffline: Boolean = false,
@@ -33,6 +34,8 @@ data class BingrUiState(
     val blockedCount: Int = 0,
 )
 
+const val BINGR_FALLBACK_URL = "https://bingr.st/"
+
 class BingrViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow(BingrUiState())
@@ -41,6 +44,12 @@ class BingrViewModel : ViewModel() {
     // Dedicated high-frequency progress flow so progress ticks never recompose the WebView container
     private val _loadingProgress = MutableStateFlow(10)
     val loadingProgress: StateFlow<Int> = _loadingProgress.asStateFlow()
+
+    // Dedicated high-frequency pull-to-refresh drag fraction flow
+    private val _pullFraction = MutableStateFlow(0f)
+    val pullFraction: StateFlow<Float> = _pullFraction.asStateFlow()
+
+    private var hadMainFrameErrorForCurrentLoad: Boolean = false
 
     fun onResolutionStarted() {
         _loadingProgress.value = 12
@@ -91,9 +100,11 @@ class BingrViewModel : ViewModel() {
 
     fun onResolutionUnavailable(errorMessage: String) {
         _loadingProgress.value = 100
+        _pullFraction.value = 0f
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
+                isRefreshing = false,
                 isInitialSplashVisible = false,
                 loadError = WebLoadError(
                     errorCode = -1,
@@ -105,6 +116,7 @@ class BingrViewModel : ViewModel() {
     }
 
     fun onPageStarted(url: String?, canGoBack: Boolean) {
+        hadMainFrameErrorForCurrentLoad = false
         if (_loadingProgress.value < 48 || _loadingProgress.value >= 100) {
             _loadingProgress.value = 48
         }
@@ -142,27 +154,40 @@ class BingrViewModel : ViewModel() {
     }
 
     fun onPageCommitVisible(url: String?, canGoBack: Boolean) {
+        val isRealPage = isValidWebPageUrl(url)
         _uiState.update { state ->
             state.copy(
                 currentUrl = url?.takeIf { it.isNotBlank() } ?: state.currentUrl,
                 canGoBack = canGoBack,
-                hasCompletedInitialLoad = true,
+                hasCompletedInitialLoad = if (!hadMainFrameErrorForCurrentLoad && isRealPage) true else state.hasCompletedInitialLoad,
                 isInitialSplashVisible = false,
+                loadError = if (!hadMainFrameErrorForCurrentLoad && isRealPage) null else state.loadError,
             )
         }
     }
 
     fun onPageFinished(url: String?, canGoBack: Boolean) {
         _loadingProgress.value = 100
+        _pullFraction.value = 0f
+        val isRealPage = isValidWebPageUrl(url)
+        val loadSucceeded = !hadMainFrameErrorForCurrentLoad && isRealPage
         _uiState.update { state ->
             state.copy(
                 currentUrl = url?.takeIf { it.isNotBlank() } ?: state.currentUrl,
                 isLoading = false,
-                hasCompletedInitialLoad = true,
+                isRefreshing = false,
+                hasCompletedInitialLoad = if (loadSucceeded) true else state.hasCompletedInitialLoad,
                 isInitialSplashVisible = false,
                 canGoBack = canGoBack,
+                loadError = if (loadSucceeded) null else state.loadError,
             )
         }
+    }
+
+    private fun isValidWebPageUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        return lower.startsWith("https://") || lower.startsWith("http://")
     }
 
     fun onHistoryUpdated(canGoBack: Boolean, url: String?) {
@@ -196,6 +221,8 @@ class BingrViewModel : ViewModel() {
      * endpoint so BingrScreen can transparently fail over.
      */
     fun onMainFrameError(errorCode: Int, description: String, failingUrl: String): BingrEndpoint? {
+        hadMainFrameErrorForCurrentLoad = true
+        _pullFraction.value = 0f
         val state = _uiState.value
 
         if (!state.hasCompletedInitialLoad && !state.isOffline && state.candidates.isNotEmpty()) {
@@ -203,6 +230,7 @@ class BingrViewModel : ViewModel() {
             val updatedFailed = state.failedHosts + failingHost
             val nextCandidate = state.candidates.firstOrNull { it.host !in updatedFailed }
             if (nextCandidate != null) {
+                hadMainFrameErrorForCurrentLoad = false
                 _loadingProgress.value = 38
                 _uiState.update { current ->
                     current.copy(
@@ -212,6 +240,7 @@ class BingrViewModel : ViewModel() {
                         failedHosts = updatedFailed,
                         resolutionPhase = BingrResolutionPhase.OPENING_SITE,
                         isLoading = true,
+                        isRefreshing = false,
                         loadError = null,
                     )
                 }
@@ -223,6 +252,7 @@ class BingrViewModel : ViewModel() {
         _uiState.update { current ->
             current.copy(
                 isLoading = false,
+                isRefreshing = false,
                 isInitialSplashVisible = false,
                 loadError = WebLoadError(
                     errorCode = errorCode,
@@ -232,6 +262,26 @@ class BingrViewModel : ViewModel() {
             )
         }
         return null
+    }
+
+    fun onPullFractionChanged(fraction: Float) {
+        _pullFraction.value = fraction
+    }
+
+    fun onRefreshStarted() {
+        hadMainFrameErrorForCurrentLoad = false
+        _uiState.update { it.copy(isRefreshing = true, isLoading = true, loadError = null) }
+    }
+
+    fun onRefreshFinished() {
+        _pullFraction.value = 0f
+        _uiState.update { it.copy(isRefreshing = false) }
+    }
+
+    fun clearErrorForRetry() {
+        hadMainFrameErrorForCurrentLoad = false
+        _loadingProgress.value = 25
+        _uiState.update { it.copy(loadError = null, isLoading = true, isInitialSplashVisible = false) }
     }
 
     fun onNetworkStatusChanged(isOnline: Boolean) {

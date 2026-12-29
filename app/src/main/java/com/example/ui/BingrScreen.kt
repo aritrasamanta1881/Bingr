@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -9,6 +11,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -29,9 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +50,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,16 +71,32 @@ fun BingrScreen(
     val unavailableErrorMsg = stringResource(R.string.error_no_live_url)
     val adBlockEnabledMsg = stringResource(R.string.adblock_toast_enabled)
     val adBlockDisabledMsg = stringResource(R.string.adblock_toast_disabled)
+    val pressBackAgainMsg = stringResource(R.string.toast_press_back_to_exit)
+    val stillOfflineMsg = stringResource(R.string.toast_still_offline)
+    val githubRepoSlug = stringResource(R.string.github_repo_slug)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var swipeRefreshRef by remember { mutableStateOf<BingrSwipeRefreshLayout?>(null) }
     var lastLoadedTargetUrl by remember { mutableStateOf<String?>(null) }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var showAdBlockSheet by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<GitHubReleaseUpdate?>(null) }
+    var lastBackPressAtMs by remember { mutableLongStateOf(0L) }
+    var exitToast by remember { mutableStateOf<Toast?>(null) }
+    val latestOnFullscreenModeChanged by rememberUpdatedState(onFullscreenModeChanged)
 
     val networkMonitor = remember(context) { NetworkMonitor(context) }
     val urlResolver = remember(context) { BingrUrlResolver(context) }
     val adBlockPrefs = remember(context) { BingrAdBlockPreferences(context) }
+    val updateChecker = remember(context, githubRepoSlug) {
+        BingrUpdateChecker(
+            context = context,
+            repoSlug = githubRepoSlug,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+        )
+    }
     val initialShieldPosition = remember(adBlockPrefs) { adBlockPrefs.getShieldPosition() }
     var shieldXFraction by remember { mutableStateOf(initialShieldPosition.first) }
     var shieldYFraction by remember { mutableStateOf(initialShieldPosition.second) }
@@ -138,6 +161,14 @@ fun BingrScreen(
         }
     }
 
+    // Quietly check GitHub Releases for a newer version once per session (throttled to every 6 hours)
+    LaunchedEffect(updateChecker) {
+        val update = updateChecker.checkForUpdateIfDue(isOnline = networkMonitor.isCurrentlyOnline())
+        if (update != null) {
+            availableUpdate = update
+        }
+    }
+
     // Load the resolved live URL into the WebView whenever it changes (including automatic failover)
     LaunchedEffect(uiState.targetUrl, webViewRef) {
         val target = uiState.targetUrl ?: return@LaunchedEffect
@@ -172,16 +203,22 @@ fun BingrScreen(
         }
     }
 
-    // Update immersive system bars whenever HTML5 fullscreen video toggles
+    // Sync immersive system bars, wake lock & orientation whenever HTML5 fullscreen video toggles
     LaunchedEffect(uiState.isInFullscreenVideo) {
-        onFullscreenModeChanged(uiState.isInFullscreenVideo)
+        latestOnFullscreenModeChanged(uiState.isInFullscreenVideo)
     }
 
     fun exitFullscreenVideo() {
-        fullscreenCallback?.onCustomViewHidden()
+        val callbackToNotify = fullscreenCallback
+        val wasInFullscreen =
+            fullscreenView != null || callbackToNotify != null || viewModel.uiState.value.isInFullscreenVideo
         fullscreenCallback = null
         fullscreenView = null
-        viewModel.onFullscreenVideoChanged(false)
+        if (wasInFullscreen) {
+            viewModel.onFullscreenVideoChanged(false)
+            latestOnFullscreenModeChanged(false)
+        }
+        callbackToNotify?.onCustomViewHidden()
     }
 
     fun launchExternalIntent(intent: Intent) {
@@ -196,32 +233,127 @@ fun BingrScreen(
         launchExternalIntent(Intent(Intent.ACTION_VIEW, targetUrl.toUri()))
     }
 
+    fun handlePullToRefresh() {
+        val online = networkMonitor.isCurrentlyOnline()
+        viewModel.onNetworkStatusChanged(online)
+        if (!online) {
+            swipeRefreshRef?.isRefreshing = false
+            viewModel.onRefreshFinished()
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = stillOfflineMsg,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            return
+        }
+
+        viewModel.onRefreshStarted()
+        val wv = webViewRef
+        if (wv != null) {
+            updateWebViewCacheMode(wv, true)
+            val currentUrl = wv.url
+            val targetUrl = viewModel.uiState.value.targetUrl
+            when {
+                !currentUrl.isNullOrBlank() &&
+                    (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) -> {
+                    wv.reload()
+                }
+                !targetUrl.isNullOrBlank() -> {
+                    wv.loadUrl(targetUrl)
+                }
+                else -> {
+                    resolveAndOpenLiveBingr()
+                }
+            }
+        } else {
+            resolveAndOpenLiveBingr()
+        }
+    }
+
+    fun handleRetry() {
+        val online = networkMonitor.isCurrentlyOnline()
+        viewModel.onNetworkStatusChanged(online)
+        if (!online) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = stillOfflineMsg,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            return
+        }
+
+        val currentState = viewModel.uiState.value
+        val failedUrl = currentState.loadError?.failingUrl
+            ?.takeIf { it.isNotBlank() && (it.startsWith("http://") || it.startsWith("https://")) }
+
+        if (failedUrl == null || failedUrl == BINGR_DIRECTORY_URL) {
+            viewModel.clearErrorForRetry()
+            resolveAndOpenLiveBingr()
+            return
+        }
+
+        viewModel.clearErrorForRetry()
+        val retryUrl = failedUrl.ifBlank { currentState.targetUrl ?: BINGR_FALLBACK_URL }
+        val wv = webViewRef
+        if (wv != null) {
+            updateWebViewCacheMode(wv, true)
+            lastLoadedTargetUrl = retryUrl
+            wv.loadUrl(retryUrl)
+        } else {
+            lastLoadedTargetUrl = null
+            resolveAndOpenLiveBingr()
+        }
+    }
+
     val callbacks = remember(viewModel) {
         BingrWebViewCallbacks(
-            onPageStarted = viewModel::onPageStarted,
+            onPageStarted = { url, canGoBack ->
+                lastBackPressAtMs = 0L
+                viewModel.onPageStarted(url, canGoBack)
+            },
             onPageCommitVisible = viewModel::onPageCommitVisible,
-            onPageFinished = viewModel::onPageFinished,
+            onPageFinished = { url, canGoBack ->
+                swipeRefreshRef?.isRefreshing = false
+                viewModel.onPageFinished(url, canGoBack)
+            },
             onHistoryUpdated = viewModel::onHistoryUpdated,
             onProgressChanged = viewModel::onProgressChanged,
             onTitleReceived = viewModel::onTitleReceived,
             onFaviconReceived = viewModel::onFaviconReceived,
             onMainFrameError = { errorCode, description, failingUrl ->
+                swipeRefreshRef?.isRefreshing = false
                 val fallback = viewModel.onMainFrameError(errorCode, description, failingUrl)
                 if (fallback != null) {
                     lastLoadedTargetUrl = fallback.url
                     webViewRef?.loadUrl(fallback.url)
                 }
             },
+            onRefreshStopped = {
+                swipeRefreshRef?.isRefreshing = false
+                viewModel.onRefreshFinished()
+            },
             onEnterFullscreen = { view, callback ->
-                showAdBlockSheet = false
-                fullscreenView = view
-                fullscreenCallback = callback
-                viewModel.onFullscreenVideoChanged(true)
+                // If WebView replaces an active custom view, release the previous callback first
+                if (fullscreenView === view) {
+                    fullscreenCallback = callback
+                } else {
+                    val previousCallback = fullscreenCallback
+                    fullscreenCallback = null
+                    previousCallback?.onCustomViewHidden()
+
+                    showAdBlockSheet = false
+                    fullscreenView = view
+                    fullscreenCallback = callback
+                    viewModel.onFullscreenVideoChanged(true)
+                    latestOnFullscreenModeChanged(true)
+                }
             },
             onExitFullscreen = {
-                fullscreenCallback = null
-                fullscreenView = null
-                viewModel.onFullscreenVideoChanged(false)
+                exitFullscreenVideo()
             },
             onOpenFileChooser = onOpenFileChooser,
             onDownloadRequested = { url ->
@@ -238,9 +370,15 @@ fun BingrScreen(
         )
     }
 
-    // Properly clean up WebView when leaving composition
+    // Properly clean up WebView, refresh container, toast, and any active fullscreen state when leaving composition
     DisposableEffect(Unit) {
         onDispose {
+            exitToast?.cancel()
+            exitToast = null
+            exitFullscreenVideo()
+            swipeRefreshRef?.onRefreshListener = null
+            swipeRefreshRef?.onPullFractionChanged = null
+            swipeRefreshRef = null
             adBlocker.onBlockedCountChanged = null
             webViewRef?.apply {
                 stopLoading()
@@ -250,16 +388,41 @@ fun BingrScreen(
         }
     }
 
-    // Native OS back button / swipe gesture:
-    // - Exits fullscreen video if active
-    // - Navigates WebView back when previous pages exist
-    // - Disabled on the first page so the default OS back navigation/predictive gesture exits normally
-    BackHandler(enabled = fullscreenView != null || uiState.canGoBack) {
+    // Smart Back Button:
+    // 1. Exits fullscreen video cleanly if active
+    // 2. Navigates WebView back when history exists
+    // 3. Requires double back press within 2 seconds on the root page before closing the app
+    BackHandler(enabled = true) {
         when {
-            fullscreenView != null -> exitFullscreenVideo()
-            webViewRef?.canGoBack() == true -> webViewRef?.goBack()
+            fullscreenView != null -> {
+                lastBackPressAtMs = 0L
+                exitFullscreenVideo()
+            }
+            webViewRef?.canGoBack() == true -> {
+                lastBackPressAtMs = 0L
+                webViewRef?.goBack()
+            }
+            else -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressAtMs <= 2_000L) {
+                    exitToast?.cancel()
+                    exitToast = null
+                    lastBackPressAtMs = 0L
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressAtMs = now
+                    exitToast?.cancel()
+                    exitToast = Toast.makeText(context, pressBackAgainMsg, Toast.LENGTH_SHORT).also {
+                        it.show()
+                    }
+                }
+            }
         }
     }
+
+    val showOfflineOrErrorOverlay =
+        uiState.loadError != null ||
+            (uiState.isOffline && !uiState.hasCompletedInitialLoad && !uiState.isInitialSplashVisible)
 
     val splashStatusText = when (uiState.resolutionPhase) {
         BingrResolutionPhase.RESOLVING_DIRECTORY -> stringResource(R.string.splash_finding_url)
@@ -300,7 +463,7 @@ fun BingrScreen(
                         .fillMaxSize()
                         .testTag("bingr_webview"),
                     factory = { ctx ->
-                        WebView(ctx).apply {
+                        val webView = WebView(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -313,31 +476,53 @@ fun BingrScreen(
                             )
                             webViewRef = this
                         }
-                    },
-                    update = { view ->
-                        if (webViewRef == null) {
-                            webViewRef = view
+                        BingrSwipeRefreshLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            attachWebView(webView)
+                            onPullFractionChanged = viewModel::onPullFractionChanged
+                            onRefreshListener = { handlePullToRefresh() }
+                            swipeRefreshRef = this
                         }
+                    },
+                    update = { swipeLayout ->
+                        if (swipeRefreshRef == null) {
+                            swipeRefreshRef = swipeLayout
+                        }
+                        swipeLayout.isRefreshEnabled =
+                            !uiState.isInFullscreenVideo &&
+                                !showOfflineOrErrorOverlay &&
+                                !uiState.isInitialSplashVisible
+                        swipeLayout.isRefreshing = uiState.isRefreshing
                     },
                 )
 
                 // Zero-relayout smooth animated progress bar overlaid at top edge
                 BingrTopProgressBar(
-                    isVisible = uiState.isLoading && !uiState.isInitialSplashVisible,
+                    isVisible = uiState.isLoading && !uiState.isInitialSplashVisible && !uiState.isRefreshing,
                     progressFlow = viewModel.loadingProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
-                // Zero-relayout offline banner overlaid at top edge
+                // Zero-relayout pull-to-refresh indicator overlaid at top center
+                BingrPullToRefreshIndicator(
+                    isRefreshing = uiState.isRefreshing,
+                    pullFractionFlow = viewModel.pullFraction,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+
+                // Zero-relayout offline banner overlaid at top edge while browsing a loaded page
                 BingrOfflineBanner(
-                    visible = uiState.isOffline && uiState.loadError == null,
+                    visible = uiState.isOffline && !showOfflineOrErrorOverlay,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
                 // Freely draggable floating ad-blocker toggle button (hidden on splash, error, and fullscreen video)
                 AnimatedVisibility(
                     visible = !uiState.isInitialSplashVisible &&
-                        uiState.loadError == null &&
+                        !showOfflineOrErrorOverlay &&
                         !uiState.isInFullscreenVideo,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(150)),
@@ -358,7 +543,7 @@ fun BingrScreen(
 
                 // Smooth crossfade for branded offline / error recovery view
                 AnimatedVisibility(
-                    visible = uiState.loadError != null,
+                    visible = showOfflineOrErrorOverlay,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(180)),
                     modifier = Modifier.fillMaxSize(),
@@ -366,7 +551,7 @@ fun BingrScreen(
                     BingrErrorOverlay(
                         isOffline = uiState.isOffline,
                         errorDetail = uiState.loadError?.description,
-                        onRetry = { resolveAndOpenLiveBingr() },
+                        onRetry = { handleRetry() },
                         onOpenInBrowser = ::openCurrentInBrowser,
                     )
                 }
@@ -405,6 +590,21 @@ fun BingrScreen(
             progressFlow = viewModel.loadingProgress,
         )
 
+        // Optional GitHub Releases update prompt (never interrupts splash or fullscreen video)
+        val pendingUpdate = availableUpdate
+        if (pendingUpdate != null && !uiState.isInitialSplashVisible && !uiState.isInFullscreenVideo) {
+            BingrUpdateDialog(
+                update = pendingUpdate,
+                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = BuildConfig.VERSION_CODE,
+                onDownload = {
+                    availableUpdate = null
+                    launchExternalIntent(Intent(Intent.ACTION_VIEW, pendingUpdate.downloadUrl.toUri()))
+                },
+                onLater = { availableUpdate = null },
+            )
+        }
+
         // Native HTML5 fullscreen video host
         fullscreenView?.let { customVideoView ->
             Box(
@@ -413,21 +613,31 @@ fun BingrScreen(
                     .background(Color.Black)
                     .testTag("fullscreen_video_container"),
             ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            (customVideoView.parent as? ViewGroup)?.removeView(customVideoView)
-                            addView(
-                                customVideoView,
-                                FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                ),
-                            )
-                        }
-                    },
-                )
+                key(customVideoView) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                isClickable = true
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                (customVideoView.parent as? ViewGroup)?.removeView(customVideoView)
+                                addView(
+                                    customVideoView,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+                                requestFocus()
+                            }
+                        },
+                        onRelease = { container ->
+                            container.removeAllViews()
+                        },
+                    )
+                }
             }
         }
     }

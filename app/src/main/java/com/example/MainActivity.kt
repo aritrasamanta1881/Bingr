@@ -2,8 +2,10 @@ package com.example
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import androidx.activity.ComponentActivity
@@ -23,6 +25,8 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BingrViewModel by viewModels()
 
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
+    private var isInFullscreenVideo: Boolean = false
+    private var previousRequestedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -50,13 +54,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateSystemBarsForFullscreen(inFullscreen: Boolean) {
+        val wasFullscreen = isInFullscreenVideo
+        isInFullscreenVideo = inFullscreen
+
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
         if (inFullscreen) {
+            if (!wasFullscreen) {
+                previousRequestedOrientation = requestedOrientation
+            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.hide(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.show(WindowInsetsCompat.Type.systemBars())
+            if (wasFullscreen) {
+                requestedOrientation = previousRequestedOrientation
+                previousRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isInFullscreenVideo) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -98,6 +126,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         pendingFilePathCallback?.onReceiveValue(null)
         pendingFilePathCallback = null
         super.onDestroy()

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -157,6 +158,85 @@ fun BingrTopProgressBar(
             trackColor = Color.Transparent,
             strokeCap = StrokeCap.Round,
         )
+    }
+}
+
+/**
+ * Isolated pull-to-refresh indicator collecting pull fraction locally to avoid WebView recomposition.
+ */
+@Composable
+fun BingrPullToRefreshIndicator(
+    isRefreshing: Boolean,
+    pullFractionFlow: StateFlow<Float>,
+    modifier: Modifier = Modifier,
+) {
+    val rawFraction by pullFractionFlow.collectAsStateWithLifecycle()
+    val visible = isRefreshing || rawFraction > 0.04f
+    if (!visible) return
+
+    val density = LocalDensity.current
+    val indicatorSize = 40.dp
+    val maxTravelPx = with(density) { 64.dp.toPx() }
+    val restTravelPx = with(density) { 20.dp.toPx() }
+    val targetFraction = if (isRefreshing) 1f else rawFraction.coerceIn(0f, 1.35f)
+    val translationYPx = if (isRefreshing) {
+        restTravelPx
+    } else {
+        (targetFraction * maxTravelPx * 0.65f) - with(density) { indicatorSize.toPx() * 0.45f }
+    }
+    val indicatorAlpha = if (isRefreshing) 1f else (rawFraction * 1.4f).coerceIn(0f, 1f)
+    val scale = if (isRefreshing) 1f else (0.72f + (rawFraction.coerceAtMost(1f) * 0.28f))
+    val triggered = rawFraction >= 1f || isRefreshing
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        modifier = modifier
+            .graphicsLayer {
+                translationY = translationYPx
+                alpha = indicatorAlpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .border(
+                width = 0.75.dp,
+                color = if (triggered) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+                shape = CircleShape,
+            )
+            .size(indicatorSize)
+            .testTag("pull_to_refresh_indicator"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isRefreshing) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.5.dp,
+                    strokeCap = StrokeCap.Round,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.pull_to_refresh_description),
+                    tint = if (triggered) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer {
+                            rotationZ = rawFraction * 240f
+                        },
+                )
+            }
+        }
     }
 }
 
@@ -360,7 +440,7 @@ fun BingrErrorOverlay(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.offline_title),
+                            text = stringResource(R.string.offline_status_badge),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )

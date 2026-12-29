@@ -24,4 +24,15 @@
     <string name="adblock_action_done">Done</string>
     <string name="adblock_toast_enabled">Ad blocker enabled</string>
     <string name="adblock_toast_disabled">Ad blocker disabled</string>
+    <string name="toast_press_back_to_exit">Press back again to exit</string>
+    <string name="toast_still_offline">Still offline — check your connection</string>
+    <string name="offline_status_badge">Offline</string>
+    <string name="pull_to_refresh_description">Pull to refresh</string>
+    <!-- Set to "owner/repo" (e.g. "yourname/bingr") to enable GitHub Releases update checks. -->
+    <string name="github_repo_slug" translatable="false"></string>
+    <string name="update_dialog_title">Update available</string>
+    <string name="update_current_version">Installed: v%1$s (build %2$d)</string>
+    <string name="update_release_notes_label">What\'s new</string>
+    <string name="update_action_download">Download</string>
+    <string name="update_action_later">Later</string>
 </resources>

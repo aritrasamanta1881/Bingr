@@ -138,11 +138,11 @@ fun configureBingrWebView(
             error: WebResourceError?,
         ) {
             super.onReceivedError(view, request, error)
-            if (request?.isForMainFrame == true && error != null) {
-                val code = error.errorCode
-                if (code != ERROR_UNKNOWN) {
+            if (request?.isForMainFrame == true) {
+                callbacks.onRefreshStopped()
+                if (error != null && error.errorCode != ERROR_UNKNOWN) {
                     callbacks.onMainFrameError(
-                        code,
+                        error.errorCode,
                         error.description?.toString().orEmpty(),
                         request.url?.toString().orEmpty(),
                     )
@@ -171,12 +171,14 @@ fun configureBingrWebView(
             if (view != null && callback != null) {
                 callbacks.onEnterFullscreen(view, callback)
             } else {
+                callback?.onCustomViewHidden()
                 super.onShowCustomView(view, callback)
             }
         }
 
         override fun onHideCustomView() {
             callbacks.onExitFullscreen()
+            super.onHideCustomView()
         }
 
         override fun onCreateWindow(
@@ -258,6 +260,7 @@ data class BingrWebViewCallbacks(
     val onTitleReceived: (String?) -> Unit,
     val onFaviconReceived: (Bitmap?) -> Unit,
     val onMainFrameError: (Int, String, String) -> Unit,
+    val onRefreshStopped: () -> Unit = {},
     val onEnterFullscreen: (View, WebChromeClient.CustomViewCallback) -> Unit,
     val onExitFullscreen: () -> Unit,
     val onOpenFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
