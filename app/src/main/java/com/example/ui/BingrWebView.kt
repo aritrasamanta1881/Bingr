@@ -141,6 +141,7 @@ fun configureBingrWebView(
             if (request?.isForMainFrame == true) {
                 callbacks.onRefreshStopped()
                 if (error != null && error.errorCode != ERROR_UNKNOWN) {
+                    view?.visibility = View.INVISIBLE
                     callbacks.onMainFrameError(
                         error.errorCode,
                         error.description?.toString().orEmpty(),

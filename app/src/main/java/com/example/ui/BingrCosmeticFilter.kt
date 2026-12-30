@@ -20,6 +20,10 @@ object BingrCosmeticFilter {
               try { window.__bingrCosmeticObserver.disconnect(); } catch (_) {}
               window.__bingrCosmeticObserver = null;
             }
+            if (window.__bingrCosmeticImgErrorHandler) {
+              try { document.removeEventListener('error', window.__bingrCosmeticImgErrorHandler, true); } catch (_) {}
+              window.__bingrCosmeticImgErrorHandler = null;
+            }
 
             // Never interfere with real Cloudflare browser challenge pages.
             var href = (window.location && window.location.href ? window.location.href : '').toLowerCase();
@@ -50,11 +54,41 @@ object BingrCosmeticFilter {
               'age verification',
               'click allow to verify',
               'tap allow to continue',
-              'press allow to watch'
+              'press allow to watch',
+              'start new game'
             ];
 
             var MODAL_ONLY_PHRASES = [
-              'continue to site'
+              'continue to site',
+              'play now',
+              'tap to play',
+              'claim reward'
+            ];
+
+            var MOVIE_UI_MARKERS = [
+              'watchlist',
+              'bookmark',
+              'season ',
+              'episode ',
+              'episodes',
+              'imdb',
+              'tmdb',
+              'trailer',
+              'synopsis',
+              'overview',
+              'genres',
+              'cast',
+              'director',
+              'continue watching',
+              'similar titles',
+              'recommended',
+              'search movies',
+              'tv shows',
+              'my list',
+              'subtitles',
+              'select server',
+              'switch server',
+              'auto next'
             ];
 
             var VERIFICATION_HOST_MARKERS = [
@@ -126,10 +160,23 @@ object BingrCosmeticFilter {
                 return true;
               }
 
+              // Protect the active fullscreen element and anything containing it.
+              try {
+                var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+                if (fsEl && (el === fsEl || (el.contains && el.contains(fsEl)) || (fsEl.contains && fsEl.contains(el)))) {
+                  return true;
+                }
+              } catch (_) {}
+
               // Direct verification iframe or widget
               if (tag === 'IFRAME') {
                 var src = el.getAttribute('src') || el.src || '';
                 if (isProtectedVerificationUrl(src) || isProtectedPlayerUrl(src)) return true;
+              }
+
+              var role = (el.getAttribute && el.getAttribute('role') ? el.getAttribute('role') : '').toLowerCase();
+              if (role === 'navigation' || role === 'menubar' || role === 'menu') {
+                return true;
               }
 
               var cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
@@ -139,18 +186,27 @@ object BingrCosmeticFilter {
                 cls.indexOf('g-recaptcha') !== -1 ||
                 cls.indexOf('h-captcha') !== -1 ||
                 cls.indexOf('cf-challenge') !== -1 ||
+                cls.indexOf('video-player') !== -1 ||
+                cls.indexOf('player-container') !== -1 ||
+                cls.indexOf('player-wrapper') !== -1 ||
+                cls.indexOf('jwplayer') !== -1 ||
+                cls.indexOf('video-js') !== -1 ||
+                cls.indexOf('vjs-') !== -1 ||
+                cls.indexOf('plyr') !== -1 ||
                 id === 'cf-wrapper' ||
                 id === 'challenge-form' ||
                 id === 'challenge-stage' ||
+                id.indexOf('player') !== -1 ||
+                id.indexOf('jwplayer') !== -1 ||
                 (el.hasAttribute && el.hasAttribute('data-sitekey'))
               ) {
                 return true;
               }
 
-              // Protect any element that wraps a real verification widget or video player.
+              // Protect any element that wraps a real verification widget, navigation, or video player.
               if (el.querySelector) {
                 if (
-                  el.querySelector('video, audio, .cf-turnstile, .g-recaptcha, .h-captcha, [data-sitekey], #challenge-form, #challenge-stage')
+                  el.querySelector('video, audio, nav, header, .cf-turnstile, .g-recaptcha, .h-captcha, [data-sitekey], #challenge-form, #challenge-stage')
                 ) {
                   return true;
                 }
@@ -164,6 +220,65 @@ object BingrCosmeticFilter {
               }
 
               return false;
+            }
+
+            function looksLikeRealBingrUi(el, text) {
+              if (!el) return false;
+              var lowerText = text || '';
+              for (var i = 0; i < MOVIE_UI_MARKERS.length; i++) {
+                if (lowerText.indexOf(MOVIE_UI_MARKERS[i]) !== -1) return true;
+              }
+              if (el.querySelector) {
+                if (el.querySelector('[role="navigation"], [role="menubar"], [aria-label*="search" i]')) {
+                  return true;
+                }
+                var internalMediaLinks = el.querySelectorAll('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"]');
+                if (internalMediaLinks && internalMediaLinks.length >= 2) {
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            function hasStandaloneContinueCta(el, text) {
+              if (!el || !text || text.indexOf('continue watching') !== -1) return false;
+              if (el.querySelectorAll) {
+                var ctas = el.querySelectorAll('button, a, [role="button"]');
+                for (var i = 0; i < ctas.length; i++) {
+                  var ctaText = getNormalizedText(ctas[i]);
+                  if (
+                    ctaText === 'continue' ||
+                    ctaText === 'continue >' ||
+                    ctaText === 'continue »' ||
+                    ctaText === 'continue →' ||
+                    ctaText === 'continue playing' ||
+                    ctaText === 'continue to game'
+                  ) {
+                    return true;
+                  }
+                }
+              }
+              return false;
+            }
+
+            function hasBlockedAdBrokenImage(el) {
+              if (!el || !el.querySelectorAll) return false;
+              var imgs = el.querySelectorAll('img');
+              if (!imgs || imgs.length === 0) return false;
+              var brokenCount = 0;
+              var loadedCount = 0;
+              for (var i = 0; i < imgs.length; i++) {
+                var img = imgs[i];
+                if (!img) continue;
+                var src = img.getAttribute('src') || img.src || '';
+                if (!src.trim()) continue;
+                if (img.complete && img.naturalWidth === 0) {
+                  brokenCount++;
+                } else if (img.complete && img.naturalWidth > 0) {
+                  loadedCount++;
+                }
+              }
+              return brokenCount > 0 && loadedCount <= 1;
             }
 
             function parseZIndex(style) {
@@ -186,15 +301,16 @@ object BingrCosmeticFilter {
               return raw.replace(/\s+/g, ' ').trim().toLowerCase();
             }
 
-            function hasFakeGateText(text, isHighFloatingModal) {
+            function hasFakeGateText(el, text, isHighFloatingModal) {
               if (!text || text.length > 1200) return false;
               for (var i = 0; i < GATE_PHRASES.length; i++) {
                 if (text.indexOf(GATE_PHRASES[i]) !== -1) return true;
               }
-              if (isHighFloatingModal) {
+              if (isHighFloatingModal && !looksLikeRealBingrUi(el, text)) {
                 for (var j = 0; j < MODAL_ONLY_PHRASES.length; j++) {
                   if (text.indexOf(MODAL_ONLY_PHRASES[j]) !== -1) return true;
                 }
+                if (hasStandaloneContinueCta(el, text)) return true;
               }
               return false;
             }
@@ -311,11 +427,11 @@ object BingrCosmeticFilter {
                   }
                 }
 
-                // 2. Fake floating CAPTCHA or 18+ age-gate overlay modals
+                // 2. Fake floating CAPTCHA, 18+ age-gate, or fake game/play-button interstitial modals
                 if ((isFloating && (z >= 100 || (z >= 50 && coversLarge))) || (isDialog && z >= 10)) {
                   var isHighFloatingModal = (isFloating && z >= 100) || isDialog;
                   var text = getNormalizedText(el);
-                  if (hasFakeGateText(text, isHighFloatingModal)) {
+                  if (hasFakeGateText(el, text, isHighFloatingModal)) {
                     var target = findRemovableOverlayRoot(el, vw, vh);
                     if (target && !isProtectedElement(target)) {
                       target.remove();
@@ -325,7 +441,21 @@ object BingrCosmeticFilter {
                   }
                 }
 
-                // 3. Fullscreen high-z-index non-player / non-verification ad iframes
+                // 3. Full-screen / near-full-screen high-z-index overlays containing broken (blocked) ad images
+                var coversNearFull = rect.width >= vw * 0.7 && rect.height >= vh * 0.6;
+                if (isFloating && ((z >= 100 && coversNearFull) || (z >= 999 && coversLarge))) {
+                  var overlayText = getNormalizedText(el);
+                  if (!looksLikeRealBingrUi(el, overlayText) && hasBlockedAdBrokenImage(el)) {
+                    var brokenTarget = findRemovableOverlayRoot(el, vw, vh);
+                    if (brokenTarget && !isProtectedElement(brokenTarget)) {
+                      brokenTarget.remove();
+                      removedAny = true;
+                      continue;
+                    }
+                  }
+                }
+
+                // 4. Fullscreen high-z-index non-player / non-verification ad iframes
                 if (el.tagName === 'IFRAME' && isFloating && z >= 999 && coversLarge) {
                   var iframeSrc = el.getAttribute('src') || el.src || '';
                   if (!isProtectedVerificationUrl(iframeSrc) && !isProtectedPlayerUrl(iframeSrc)) {
@@ -369,6 +499,16 @@ object BingrCosmeticFilter {
               }
             });
 
+            // Re-scan promptly whenever a blocked ad image fails to load.
+            var imgErrorHandler = function (event) {
+              if (!window.__bingrCosmeticEnabled || !event || !event.target) return;
+              if (event.target.tagName && event.target.tagName.toUpperCase() === 'IMG') {
+                scheduleScan();
+              }
+            };
+            document.addEventListener('error', imgErrorHandler, true);
+            window.__bingrCosmeticImgErrorHandler = imgErrorHandler;
+
             var root = document.documentElement || document.body;
             if (root) {
               observer.observe(root, { childList: true, subtree: true });
@@ -385,6 +525,10 @@ object BingrCosmeticFilter {
             if (window.__bingrCosmeticObserver) {
               try { window.__bingrCosmeticObserver.disconnect(); } catch (_) {}
               window.__bingrCosmeticObserver = null;
+            }
+            if (window.__bingrCosmeticImgErrorHandler) {
+              try { document.removeEventListener('error', window.__bingrCosmeticImgErrorHandler, true); } catch (_) {}
+              window.__bingrCosmeticImgErrorHandler = null;
             }
           } catch (_) {}
         })();

@@ -31,13 +31,25 @@ class BingrCosmeticFilterTest {
         assertTrue(script.contains("cf-turnstile"))
         assertTrue(script.contains("g-recaptcha"))
         assertTrue(script.contains("video, audio"))
+        assertTrue(script.contains("document.fullscreenElement"))
+        assertTrue(script.contains("looksLikeRealBingrUi"))
+
+        // Fake game / play-button interstitial phrases & broken-image overlay rule
+        assertTrue(script.contains("start new game"))
+        assertTrue(script.contains("play now"))
+        assertTrue(script.contains("tap to play"))
+        assertTrue(script.contains("claim reward"))
+        assertTrue(script.contains("hasStandaloneContinueCta"))
+        assertTrue(script.contains("img.complete && img.naturalWidth === 0"))
+        assertTrue(script.contains("hasBlockedAdBrokenImage"))
     }
 
     @Test
-    fun `disable script disconnects observer cleanly`() {
+    fun `disable script disconnects observer and image error listener cleanly`() {
         val script = BingrCosmeticFilter.getDisableScript()
         assertTrue(script.contains("__bingrCosmeticEnabled = false"))
         assertTrue(script.contains(".disconnect()"))
+        assertTrue(script.contains("removeEventListener('error'"))
         assertFalse(script.contains("new MutationObserver"))
     }
 }

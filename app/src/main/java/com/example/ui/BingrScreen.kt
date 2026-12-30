@@ -287,8 +287,11 @@ fun BingrScreen(
         }
 
         val currentState = viewModel.uiState.value
-        val failedUrl = currentState.loadError?.failingUrl
+        val failedUrl = (currentState.loadError?.failingUrl ?: currentState.lastFailedUrl)
             ?.takeIf { it.isNotBlank() && (it.startsWith("http://") || it.startsWith("https://")) }
+
+        // Keep WebView hidden while showing the app's loading screen during retry.
+        webViewRef?.visibility = View.INVISIBLE
 
         if (failedUrl == null || failedUrl == BINGR_DIRECTORY_URL) {
             viewModel.clearErrorForRetry()
@@ -318,7 +321,10 @@ fun BingrScreen(
             onPageCommitVisible = viewModel::onPageCommitVisible,
             onPageFinished = { url, canGoBack ->
                 swipeRefreshRef?.isRefreshing = false
-                viewModel.onPageFinished(url, canGoBack)
+                val loadSucceeded = viewModel.onPageFinished(url, canGoBack)
+                if (loadSucceeded) {
+                    webViewRef?.visibility = View.VISIBLE
+                }
             },
             onHistoryUpdated = viewModel::onHistoryUpdated,
             onProgressChanged = viewModel::onProgressChanged,
@@ -326,6 +332,7 @@ fun BingrScreen(
             onFaviconReceived = viewModel::onFaviconReceived,
             onMainFrameError = { errorCode, description, failingUrl ->
                 swipeRefreshRef?.isRefreshing = false
+                webViewRef?.visibility = View.INVISIBLE
                 val fallback = viewModel.onMainFrameError(errorCode, description, failingUrl)
                 if (fallback != null) {
                     lastLoadedTargetUrl = fallback.url
@@ -420,9 +427,10 @@ fun BingrScreen(
         }
     }
 
+    val showLoadingOverlay = uiState.isInitialSplashVisible || uiState.isRetryLoading
     val showOfflineOrErrorOverlay =
         uiState.loadError != null ||
-            (uiState.isOffline && !uiState.hasCompletedInitialLoad && !uiState.isInitialSplashVisible)
+            (uiState.isOffline && !uiState.hasCompletedInitialLoad && !showLoadingOverlay)
 
     val splashStatusText = when (uiState.resolutionPhase) {
         BingrResolutionPhase.RESOLVING_DIRECTORY -> stringResource(R.string.splash_finding_url)
@@ -491,17 +499,22 @@ fun BingrScreen(
                         if (swipeRefreshRef == null) {
                             swipeRefreshRef = swipeLayout
                         }
+                        val desiredVisibility =
+                            if (uiState.isWebViewHidden) View.INVISIBLE else View.VISIBLE
+                        if (webViewRef?.visibility != desiredVisibility) {
+                            webViewRef?.visibility = desiredVisibility
+                        }
                         swipeLayout.isRefreshEnabled =
                             !uiState.isInFullscreenVideo &&
                                 !showOfflineOrErrorOverlay &&
-                                !uiState.isInitialSplashVisible
+                                !showLoadingOverlay
                         swipeLayout.isRefreshing = uiState.isRefreshing
                     },
                 )
 
                 // Zero-relayout smooth animated progress bar overlaid at top edge
                 BingrTopProgressBar(
-                    isVisible = uiState.isLoading && !uiState.isInitialSplashVisible && !uiState.isRefreshing,
+                    isVisible = uiState.isLoading && !showLoadingOverlay && !uiState.isRefreshing,
                     progressFlow = viewModel.loadingProgress,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
@@ -515,13 +528,13 @@ fun BingrScreen(
 
                 // Zero-relayout offline banner overlaid at top edge while browsing a loaded page
                 BingrOfflineBanner(
-                    visible = uiState.isOffline && !showOfflineOrErrorOverlay,
+                    visible = uiState.isOffline && !showOfflineOrErrorOverlay && !showLoadingOverlay,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
                 // Freely draggable floating ad-blocker toggle button (hidden on splash, error, and fullscreen video)
                 AnimatedVisibility(
-                    visible = !uiState.isInitialSplashVisible &&
+                    visible = !showLoadingOverlay &&
                         !showOfflineOrErrorOverlay &&
                         !uiState.isInFullscreenVideo,
                     enter = fadeIn(tween(180)),
@@ -583,9 +596,9 @@ fun BingrScreen(
             )
         }
 
-        // Branded Bingr splash screen while resolving and loading the live Bingr address
+        // Branded Bingr loading screen while resolving or retrying after an offline/network error
         BingrSplashOverlay(
-            visible = uiState.isInitialSplashVisible,
+            visible = showLoadingOverlay,
             statusText = splashStatusText,
             progressFlow = viewModel.loadingProgress,
         )

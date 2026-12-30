@@ -25,6 +25,9 @@ data class BingrUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val isInitialSplashVisible: Boolean = true,
+    val isRetryLoading: Boolean = false,
+    val isWebViewHidden: Boolean = false,
+    val lastFailedUrl: String? = null,
     val canGoBack: Boolean = false,
     val isOffline: Boolean = false,
     val loadError: WebLoadError? = null,
@@ -106,6 +109,8 @@ class BingrViewModel : ViewModel() {
                 isLoading = false,
                 isRefreshing = false,
                 isInitialSplashVisible = false,
+                isRetryLoading = false,
+                isWebViewHidden = true,
                 loadError = WebLoadError(
                     errorCode = -1,
                     description = errorMessage,
@@ -142,7 +147,11 @@ class BingrViewModel : ViewModel() {
         val current = _uiState.value
         val shouldBeLoading = clamped < 100
         val shouldDismissSplash =
-            current.isInitialSplashVisible && current.targetUrl != null && clamped >= 40
+            current.isInitialSplashVisible &&
+                !current.isRetryLoading &&
+                !current.isWebViewHidden &&
+                current.targetUrl != null &&
+                clamped >= 40
         if (current.isLoading != shouldBeLoading || shouldDismissSplash) {
             _uiState.update { state ->
                 state.copy(
@@ -160,13 +169,13 @@ class BingrViewModel : ViewModel() {
                 currentUrl = url?.takeIf { it.isNotBlank() } ?: state.currentUrl,
                 canGoBack = canGoBack,
                 hasCompletedInitialLoad = if (!hadMainFrameErrorForCurrentLoad && isRealPage) true else state.hasCompletedInitialLoad,
-                isInitialSplashVisible = false,
-                loadError = if (!hadMainFrameErrorForCurrentLoad && isRealPage) null else state.loadError,
+                isInitialSplashVisible = if (!state.isWebViewHidden) false else state.isInitialSplashVisible,
+                loadError = if (!hadMainFrameErrorForCurrentLoad && isRealPage && !state.isWebViewHidden) null else state.loadError,
             )
         }
     }
 
-    fun onPageFinished(url: String?, canGoBack: Boolean) {
+    fun onPageFinished(url: String?, canGoBack: Boolean): Boolean {
         _loadingProgress.value = 100
         _pullFraction.value = 0f
         val isRealPage = isValidWebPageUrl(url)
@@ -178,10 +187,14 @@ class BingrViewModel : ViewModel() {
                 isRefreshing = false,
                 hasCompletedInitialLoad = if (loadSucceeded) true else state.hasCompletedInitialLoad,
                 isInitialSplashVisible = false,
+                isRetryLoading = false,
+                isWebViewHidden = if (loadSucceeded) false else state.isWebViewHidden,
+                lastFailedUrl = if (loadSucceeded) null else state.lastFailedUrl,
                 canGoBack = canGoBack,
                 loadError = if (loadSucceeded) null else state.loadError,
             )
         }
+        return loadSucceeded
     }
 
     private fun isValidWebPageUrl(url: String?): Boolean {
@@ -248,12 +261,16 @@ class BingrViewModel : ViewModel() {
             }
         }
 
+        val savedFailedUrl = failingUrl.takeIf(::isValidWebPageUrl)
         _loadingProgress.value = 100
         _uiState.update { current ->
             current.copy(
                 isLoading = false,
                 isRefreshing = false,
                 isInitialSplashVisible = false,
+                isRetryLoading = false,
+                isWebViewHidden = true,
+                lastFailedUrl = savedFailedUrl ?: current.lastFailedUrl,
                 loadError = WebLoadError(
                     errorCode = errorCode,
                     description = description,
@@ -280,8 +297,16 @@ class BingrViewModel : ViewModel() {
 
     fun clearErrorForRetry() {
         hadMainFrameErrorForCurrentLoad = false
-        _loadingProgress.value = 25
-        _uiState.update { it.copy(loadError = null, isLoading = true, isInitialSplashVisible = false) }
+        _loadingProgress.value = 18
+        _uiState.update {
+            it.copy(
+                loadError = null,
+                isLoading = true,
+                isRetryLoading = true,
+                isWebViewHidden = true,
+                isInitialSplashVisible = false,
+            )
+        }
     }
 
     fun onNetworkStatusChanged(isOnline: Boolean) {
