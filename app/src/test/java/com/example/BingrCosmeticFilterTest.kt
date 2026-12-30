@@ -42,6 +42,21 @@ class BingrCosmeticFilterTest {
         assertTrue(script.contains("hasStandaloneContinueCta"))
         assertTrue(script.contains("img.complete && img.naturalWidth === 0"))
         assertTrue(script.contains("hasBlockedAdBrokenImage"))
+
+        // Fake human verification overlays, backdrops, account protection & JS dialog overrides
+        assertTrue(script.contains("confirm you're not a robot"))
+        assertTrue(script.contains("enter the verification code"))
+        assertTrue(script.contains("resend code"))
+        assertTrue(script.contains("quick verification"))
+        assertTrue(script.contains("removeAdjacentBackdrops"))
+        assertTrue(script.contains("isRealBingrAccountPage"))
+        assertTrue(script.contains("window.confirm = function"))
+        assertTrue(script.contains("window.alert = function"))
+
+        val guardScript = BingrCosmeticFilter.getDialogGuardScript()
+        assertTrue(guardScript.contains("window.confirm = function"))
+        assertTrue(guardScript.contains("window.alert = function"))
+        assertTrue(guardScript.contains("confirm you're human"))
     }
 
     @Test
@@ -50,6 +65,8 @@ class BingrCosmeticFilterTest {
         assertTrue(script.contains("__bingrCosmeticEnabled = false"))
         assertTrue(script.contains(".disconnect()"))
         assertTrue(script.contains("removeEventListener('error'"))
+        assertTrue(script.contains("window.confirm = window.__bingrOrigConfirm"))
+        assertTrue(script.contains("window.alert = window.__bingrOrigAlert"))
         assertFalse(script.contains("new MutationObserver"))
     }
 }

@@ -44,6 +44,13 @@ object BingrCosmeticFilter {
               'go to captcha to access',
               'one more step',
               'verify you are human',
+              "verify you're human",
+              "confirm you're human",
+              'confirm you are human',
+              "confirm you're not a robot",
+              'confirm you are not a robot',
+              'quick verification',
+              'human verification',
               'confirm you are 18+',
               'confirm you are 18',
               'are you 18',
@@ -62,8 +69,74 @@ object BingrCosmeticFilter {
               'continue to site',
               'play now',
               'tap to play',
-              'claim reward'
+              'claim reward',
+              'not a robot'
             ];
+
+            var ACCOUNT_SENSITIVE_SCAM_PHRASES = [
+              'enter the verification code',
+              'resend code',
+              'verification code'
+            ];
+
+            function isRealBingrAccountPage() {
+              var pathLower = (window.location && window.location.pathname ? window.location.pathname : '').toLowerCase();
+              return /\/(login|signin|sign-in|signup|sign-up|register|account|profile|settings|auth|reset-password|forgot-password|verify-email|my-space|myspace)(\/|$|\?)/.test(pathLower);
+            }
+
+            function installVerificationDialogGuard() {
+              if (!window.__bingrOrigConfirm && typeof window.confirm === 'function') {
+                window.__bingrOrigConfirm = window.confirm.bind(window);
+              }
+              if (!window.__bingrOrigAlert && typeof window.alert === 'function') {
+                window.__bingrOrigAlert = window.alert.bind(window);
+              }
+              function isScamDialogMessage(msg) {
+                if (!window.__bingrCosmeticEnabled || msg === null || msg === undefined) return false;
+                var normalized = String(msg)
+                  .replace(/[\u2018\u2019]/g, "'")
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .toLowerCase();
+                if (!normalized) return false;
+                var alwaysBlock = [
+                  "confirm you're human",
+                  'confirm you are human',
+                  "confirm you're not a robot",
+                  'confirm you are not a robot',
+                  "verify you're human",
+                  'verify you are human',
+                  'quick verification',
+                  'human verification',
+                  'not a robot',
+                  'are you a robot',
+                  "prove you're human",
+                  'prove you are human',
+                  'click ok to verify',
+                  'press ok to verify',
+                  'tap ok to verify'
+                ];
+                for (var i = 0; i < alwaysBlock.length; i++) {
+                  if (normalized.indexOf(alwaysBlock[i]) !== -1) return true;
+                }
+                if (!isRealBingrAccountPage()) {
+                  for (var j = 0; j < ACCOUNT_SENSITIVE_SCAM_PHRASES.length; j++) {
+                    if (normalized.indexOf(ACCOUNT_SENSITIVE_SCAM_PHRASES[j]) !== -1) return true;
+                  }
+                }
+                return false;
+              }
+              window.confirm = function (message) {
+                if (isScamDialogMessage(message)) return false;
+                return window.__bingrOrigConfirm ? window.__bingrOrigConfirm(message) : false;
+              };
+              window.alert = function (message) {
+                if (isScamDialogMessage(message)) return undefined;
+                if (window.__bingrOrigAlert) return window.__bingrOrigAlert(message);
+              };
+            }
+
+            installVerificationDialogGuard();
 
             var MOVIE_UI_MARKERS = [
               'watchlist',
@@ -298,13 +371,26 @@ object BingrCosmeticFilter {
 
             function getNormalizedText(el) {
               var raw = el.innerText || el.textContent || '';
-              return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+              return raw.replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+            }
+
+            function isRealAccountOrAuthModal(el) {
+              if (isRealBingrAccountPage()) return true;
+              if (el && el.querySelector && el.querySelector('input[type="password"]')) {
+                return true;
+              }
+              return false;
             }
 
             function hasFakeGateText(el, text, isHighFloatingModal) {
               if (!text || text.length > 1200) return false;
               for (var i = 0; i < GATE_PHRASES.length; i++) {
                 if (text.indexOf(GATE_PHRASES[i]) !== -1) return true;
+              }
+              if (isHighFloatingModal && !isRealAccountOrAuthModal(el)) {
+                for (var k = 0; k < ACCOUNT_SENSITIVE_SCAM_PHRASES.length; k++) {
+                  if (text.indexOf(ACCOUNT_SENSITIVE_SCAM_PHRASES[k]) !== -1) return true;
+                }
               }
               if (isHighFloatingModal && !looksLikeRealBingrUi(el, text)) {
                 for (var j = 0; j < MODAL_ONLY_PHRASES.length; j++) {
@@ -373,6 +459,27 @@ object BingrCosmeticFilter {
               return target;
             }
 
+            function removeAdjacentBackdrops(overlayEl, vw, vh) {
+              if (!overlayEl) return;
+              var siblings = [overlayEl.previousElementSibling, overlayEl.nextElementSibling];
+              for (var i = 0; i < siblings.length; i++) {
+                var sib = siblings[i];
+                if (!sib || !sib.isConnected || isProtectedElement(sib)) continue;
+                try {
+                  var sStyle = window.getComputedStyle(sib);
+                  var sPos = sStyle.position;
+                  var sZ = parseZIndex(sStyle);
+                  var sRect = sib.getBoundingClientRect();
+                  var sCovers = sRect.width >= vw * 0.75 && sRect.height >= vh * 0.65;
+                  var sTextLen = getNormalizedText(sib).length;
+                  var sEmpty = !sib.querySelector || !sib.querySelector('video, audio, input, button, a, img, iframe, svg');
+                  if ((sPos === 'fixed' || sPos === 'absolute') && sZ >= 50 && sCovers && sTextLen < 3 && sEmpty) {
+                    sib.remove();
+                  }
+                } catch (_) {}
+              }
+            }
+
             function scanAndClean() {
               if (!window.__bingrCosmeticEnabled || !document.body) return;
 
@@ -427,13 +534,14 @@ object BingrCosmeticFilter {
                   }
                 }
 
-                // 2. Fake floating CAPTCHA, 18+ age-gate, or fake game/play-button interstitial modals
+                // 2. Fake floating CAPTCHA, 18+ age-gate, human verification, or fake game/play-button interstitial modals
                 if ((isFloating && (z >= 100 || (z >= 50 && coversLarge))) || (isDialog && z >= 10)) {
                   var isHighFloatingModal = (isFloating && z >= 100) || isDialog;
                   var text = getNormalizedText(el);
                   if (hasFakeGateText(el, text, isHighFloatingModal)) {
                     var target = findRemovableOverlayRoot(el, vw, vh);
                     if (target && !isProtectedElement(target)) {
+                      removeAdjacentBackdrops(target, vw, vh);
                       target.remove();
                       removedAny = true;
                       continue;
@@ -448,6 +556,7 @@ object BingrCosmeticFilter {
                   if (!looksLikeRealBingrUi(el, overlayText) && hasBlockedAdBrokenImage(el)) {
                     var brokenTarget = findRemovableOverlayRoot(el, vw, vh);
                     if (brokenTarget && !isProtectedElement(brokenTarget)) {
+                      removeAdjacentBackdrops(brokenTarget, vw, vh);
                       brokenTarget.remove();
                       removedAny = true;
                       continue;
@@ -518,10 +627,78 @@ object BingrCosmeticFilter {
         })();
     """.trimIndent()
 
+    private val DIALOG_GUARD_JS: String = """
+        (function () {
+          try {
+            window.__bingrCosmeticEnabled = true;
+            if (!window.__bingrOrigConfirm && typeof window.confirm === 'function') {
+              window.__bingrOrigConfirm = window.confirm.bind(window);
+            }
+            if (!window.__bingrOrigAlert && typeof window.alert === 'function') {
+              window.__bingrOrigAlert = window.alert.bind(window);
+            }
+            function isRealAccountPage() {
+              var pathLower = (window.location && window.location.pathname ? window.location.pathname : '').toLowerCase();
+              return /\/(login|signin|sign-in|signup|sign-up|register|account|profile|settings|auth|reset-password|forgot-password|verify-email|my-space|myspace)(\/|$|\?)/.test(pathLower);
+            }
+            function isScamDialogMessage(msg) {
+              if (!window.__bingrCosmeticEnabled || msg === null || msg === undefined) return false;
+              var normalized = String(msg)
+                .replace(/[\u2018\u2019]/g, "'")
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+              if (!normalized) return false;
+              var alwaysBlock = [
+                "confirm you're human",
+                'confirm you are human',
+                "confirm you're not a robot",
+                'confirm you are not a robot',
+                "verify you're human",
+                'verify you are human',
+                'quick verification',
+                'human verification',
+                'not a robot',
+                'are you a robot',
+                "prove you're human",
+                'prove you are human',
+                'click ok to verify',
+                'press ok to verify',
+                'tap ok to verify'
+              ];
+              for (var i = 0; i < alwaysBlock.length; i++) {
+                if (normalized.indexOf(alwaysBlock[i]) !== -1) return true;
+              }
+              if (!isRealAccountPage()) {
+                var codePhrases = ['enter the verification code', 'resend code', 'verification code'];
+                for (var j = 0; j < codePhrases.length; j++) {
+                  if (normalized.indexOf(codePhrases[j]) !== -1) return true;
+                }
+              }
+              return false;
+            }
+            window.confirm = function (message) {
+              if (isScamDialogMessage(message)) return false;
+              return window.__bingrOrigConfirm ? window.__bingrOrigConfirm(message) : false;
+            };
+            window.alert = function (message) {
+              if (isScamDialogMessage(message)) return undefined;
+              if (window.__bingrOrigAlert) return window.__bingrOrigAlert(message);
+            };
+          } catch (_) {}
+        })();
+    """.trimIndent()
+
     private val DISABLE_JS: String = """
         (function () {
           try {
             window.__bingrCosmeticEnabled = false;
+            if (window.__bingrOrigConfirm) {
+              window.confirm = window.__bingrOrigConfirm;
+            }
+            if (window.__bingrOrigAlert) {
+              window.alert = window.__bingrOrigAlert;
+            }
             if (window.__bingrCosmeticObserver) {
               try { window.__bingrCosmeticObserver.disconnect(); } catch (_) {}
               window.__bingrCosmeticObserver = null;
@@ -536,7 +713,15 @@ object BingrCosmeticFilter {
 
     fun getEnableScript(): String = ENABLE_AND_INSTALL_JS
 
+    fun getDialogGuardScript(): String = DIALOG_GUARD_JS
+
     fun getDisableScript(): String = DISABLE_JS
+
+    fun applyDialogGuard(webView: WebView, enabled: Boolean) {
+        if (enabled) {
+            webView.evaluateJavascript(DIALOG_GUARD_JS, null)
+        }
+    }
 
     fun applyTo(webView: WebView, enabled: Boolean) {
         val script = if (enabled) ENABLE_AND_INSTALL_JS else DISABLE_JS

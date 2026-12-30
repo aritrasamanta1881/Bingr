@@ -10,6 +10,7 @@ import android.os.Build
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JsResult
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -115,6 +116,9 @@ fun configureBingrWebView(
 
         override fun onPageCommitVisible(view: WebView?, url: String?) {
             super.onPageCommitVisible(view, url)
+            if (view != null && adBlocker.isEnabled()) {
+                BingrCosmeticFilter.applyDialogGuard(view, enabled = true)
+            }
             callbacks.onPageCommitVisible(url, view?.canGoBack() == true)
         }
 
@@ -180,6 +184,32 @@ fun configureBingrWebView(
         override fun onHideCustomView() {
             callbacks.onExitFullscreen()
             super.onHideCustomView()
+        }
+
+        override fun onJsConfirm(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: JsResult?,
+        ): Boolean {
+            if (adBlocker.shouldBlockVerificationDialog(message = message, pageUrl = url ?: view?.url)) {
+                result?.cancel()
+                return true
+            }
+            return super.onJsConfirm(view, url, message, result)
+        }
+
+        override fun onJsAlert(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: JsResult?,
+        ): Boolean {
+            if (adBlocker.shouldBlockVerificationDialog(message = message, pageUrl = url ?: view?.url)) {
+                result?.cancel()
+                return true
+            }
+            return super.onJsAlert(view, url, message, result)
         }
 
         override fun onCreateWindow(

@@ -1,10 +1,13 @@
-# Bingr for Android
-
-A lightweight Android WebView wrapper for **Bingr**, built with Kotlin and Jetpack Compose for smooth browsing, cleaner playback, and easy updates directly from GitHub Releases.
-
-[![Latest Release](https://img.shields.io/github/v/release/aritrasamanta1881/Bingr?label=Latest%20Release)](https://github.com/aritrasamanta1881/Bingr/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white)](https://github.com/aritrasamanta1881/Bingr/releases/latest)
-[![Status](https://img.shields.io/badge/Status-Active-2ea44f)](https://github.com/aritrasamanta1881/Bingr/releases)
+<div align="center">
+  <img src="screenshots/logo.png" alt="Bingr logo" width="120" />
+  <h1>Bingr for Android</h1>
+  <p>A lightweight Android WebView wrapper for <strong>Bingr</strong>, built with Kotlin and Jetpack Compose for smooth browsing, cleaner playback, and easy updates directly from GitHub Releases.</p>
+  <p>
+    <a href="https://github.com/aritrasamanta1881/Bingr/releases/latest"><img src="https://img.shields.io/github/v/release/aritrasamanta1881/Bingr?label=Latest%20Release" alt="Latest Release" /></a>
+    <a href="https://github.com/aritrasamanta1881/Bingr/releases/latest"><img src="https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white" alt="Platform" /></a>
+    <a href="https://github.com/aritrasamanta1881/Bingr/releases"><img src="https://img.shields.io/badge/Status-Active-2ea44f" alt="Status" /></a>
+  </p>
+</div>
 
 ---
 

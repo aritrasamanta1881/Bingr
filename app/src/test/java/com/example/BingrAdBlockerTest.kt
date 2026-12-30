@@ -97,4 +97,30 @@ class BingrAdBlockerTest {
         )
         assertEquals(setOf("popads.net", "adsterra.com"), parsed)
     }
+
+    @Test
+    fun `blocks fake human verification js dialogs while sparing normal dialogs and account codes`() {
+        val blocker = BingrAdBlocker()
+        val homeUrl = "https://bingr.st/watch/123"
+        val loginUrl = "https://bingr.st/login"
+
+        // Always blocked scam phrases (including smart apostrophes and mixed case)
+        assertTrue(blocker.shouldBlockVerificationDialog("Please Confirm You\u2019re Human to continue", homeUrl))
+        assertTrue(blocker.shouldBlockVerificationDialog("Quick Verification required!", homeUrl))
+        assertTrue(blocker.shouldBlockVerificationDialog("Prove you are NOT A ROBOT", homeUrl))
+        assertTrue(blocker.shouldBlockVerificationDialog("Confirm you're human", loginUrl))
+
+        // Verification code blocked outside account/login pages, allowed on real Bingr login/account pages
+        assertTrue(blocker.shouldBlockVerificationDialog("Enter the verification code sent to your device", homeUrl))
+        assertFalse(blocker.shouldBlockVerificationDialog("Enter the verification code sent to your email", loginUrl))
+        assertFalse(blocker.shouldBlockVerificationDialog("Resend code?", "https://bingr.st/settings"))
+
+        // Normal dialogs allowed
+        assertFalse(blocker.shouldBlockVerificationDialog("Remove this title from your watchlist?", homeUrl))
+        assertFalse(blocker.shouldBlockVerificationDialog("Log out of your account?", "https://bingr.st/profile"))
+
+        // Disabled toggle allows dialogs
+        blocker.setEnabled(false)
+        assertFalse(blocker.shouldBlockVerificationDialog("Confirm you're human", homeUrl))
+    }
 }

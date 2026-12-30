@@ -209,6 +209,40 @@ class BingrAdBlocker(
         return NavigationDecision.BLOCK
     }
 
+    /**
+     * Called from WebChromeClient.onJsConfirm / onJsAlert to silently cancel fake
+     * "human verification" / "not a robot" / scam verification-code pop-ups.
+     * Respects the ad blocker toggle and allows legitimate verification-code dialogs
+     * on real Bingr login/account/settings pages.
+     */
+    fun shouldBlockVerificationDialog(message: String?, pageUrl: String?): Boolean {
+        if (!enabledRef.get()) return false
+        val normalized = normalizeDialogMessage(message) ?: return false
+
+        if (ALWAYS_SCAM_DIALOG_PHRASES.any { normalized.contains(it) }) {
+            recordBlocked()
+            return true
+        }
+
+        if (ACCOUNT_SENSITIVE_DIALOG_PHRASES.any { normalized.contains(it) }) {
+            if (!isBingrAccountPageUrl(pageUrl)) {
+                recordBlocked()
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private fun isBingrAccountPageUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val parsed = parseSafeUri(rawUrl) ?: return false
+        val host = cleanHost(parsed.host.orEmpty())
+        if (host.isEmpty() || !matchesAnyDomain(host, allowedBingrHosts)) return false
+        val path = parsed.path?.lowercase(Locale.ROOT).orEmpty()
+        return ACCOUNT_PAGE_PATH_REGEX.containsMatchIn(path)
+    }
+
     private fun recordBlocked() {
         val count = blockedCountRef.incrementAndGet()
         onBlockedCountChanged?.invoke(count)
@@ -402,6 +436,47 @@ class BingrAdBlocker(
             "utm_medium=pop",
             "subid=",
         )
+
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
+        private val ACCOUNT_PAGE_PATH_REGEX = Regex(
+            """/(login|signin|sign-in|signup|sign-up|register|account|profile|settings|auth|reset-password|forgot-password|verify-email|my-space|myspace)(/|$)""",
+        )
+
+        private val ALWAYS_SCAM_DIALOG_PHRASES = listOf(
+            "confirm you're human",
+            "confirm you are human",
+            "confirm you're not a robot",
+            "confirm you are not a robot",
+            "verify you're human",
+            "verify you are human",
+            "quick verification",
+            "human verification",
+            "not a robot",
+            "are you a robot",
+            "prove you're human",
+            "prove you are human",
+            "click ok to verify",
+            "press ok to verify",
+            "tap ok to verify",
+        )
+
+        private val ACCOUNT_SENSITIVE_DIALOG_PHRASES = listOf(
+            "verification code",
+            "enter the verification code",
+            "resend code",
+        )
+
+        internal fun normalizeDialogMessage(message: String?): String? {
+            if (message.isNullOrBlank()) return null
+            return message
+                .lowercase(Locale.ROOT)
+                .replace('\u2019', '\'')
+                .replace('\u2018', '\'')
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        }
 
         val DEFAULT_BLOCKED_HOSTS = setOf(
             "popads.net",
