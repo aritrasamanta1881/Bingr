@@ -29,7 +29,7 @@
     <string name="offline_status_badge">Offline</string>
     <string name="pull_to_refresh_description">Pull to refresh</string>
     <!-- Set to "owner/repo" (e.g. "yourname/bingr") to enable GitHub Releases update checks. -->
-    <string name="github_repo_slug" translatable="false"></string>
+    <string name="github_repo_slug" translatable="false">aritrasamanta1881/Bingr</string>
     <string name="update_dialog_title">Update available</string>
     <string name="update_current_version">Installed: v%1$s (build %2$d)</string>
     <string name="update_release_notes_label">What\'s new</string>

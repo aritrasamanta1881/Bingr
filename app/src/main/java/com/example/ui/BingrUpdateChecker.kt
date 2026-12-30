@@ -167,8 +167,10 @@ class BingrUpdateChecker(
             try {
                 val apiUrl = "https://api.github.com/repos/$cleanSlug/releases/latest"
                 val body = fetchLatestReleaseJson(apiUrl, installedVersionName)
-                prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
                 if (body.isNullOrBlank()) return@withContext null
+                if (runCatching { JSONObject(body) }.isFailure) return@withContext null
+
+                prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
 
                 BingrUpdateParser.parseLatestRelease(
                     jsonBody = body,
