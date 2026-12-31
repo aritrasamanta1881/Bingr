@@ -35,4 +35,11 @@
     <string name="update_release_notes_label">What\'s new</string>
     <string name="update_action_download">Download</string>
     <string name="update_action_later">Later</string>
+    <string name="update_banner_message">Update available (%1$s)</string>
+    <string name="update_banner_action_update">Update</string>
+    <string name="update_banner_action_details">View Details</string>
+    <string name="gesture_brightness_label">Brightness %1$d%%</string>
+    <string name="gesture_volume_label">Volume %1$d%%</string>
+    <string name="action_clear_cache_keep_login">Clear Cache (keep login)</string>
+    <string name="toast_cache_cleared_keep_login">Cache cleared (login kept)</string>
 </resources>

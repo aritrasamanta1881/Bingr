@@ -11,6 +11,7 @@ import android.view.View
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -154,6 +155,19 @@ fun configureBingrWebView(
                 }
             }
         }
+
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?,
+        ): Boolean {
+            val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { detail?.didCrash() == true }.getOrDefault(false)
+            } else {
+                false
+            }
+            callbacks.onRenderProcessGone(view, didCrash)
+            return true
+        }
     }
 
     webView.webChromeClient = object : WebChromeClient() {
@@ -291,6 +305,7 @@ data class BingrWebViewCallbacks(
     val onTitleReceived: (String?) -> Unit,
     val onFaviconReceived: (Bitmap?) -> Unit,
     val onMainFrameError: (Int, String, String) -> Unit,
+    val onRenderProcessGone: (WebView?, Boolean) -> Unit = { _, _ -> },
     val onRefreshStopped: () -> Unit = {},
     val onEnterFullscreen: (View, WebChromeClient.CustomViewCallback) -> Unit,
     val onExitFullscreen: () -> Unit,

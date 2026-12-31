@@ -13,7 +13,13 @@ data class GitHubReleaseUpdate(
     val releaseNotes: String,
     val downloadUrl: String,
     val isDirectApkAsset: Boolean,
-)
+) {
+    /**
+     * Compact version label for banners (e.g. "v1.1.4" instead of "vv1.1.4").
+     */
+    val versionLabel: String
+        get() = BingrUpdateParser.formatVersionLabel(tagName)
+}
 
 /**
  * Pure-Kotlin parser and version comparator for GitHub Releases latest endpoint payloads.
@@ -28,6 +34,17 @@ object BingrUpdateParser {
 
     fun isValidRepoSlug(repoSlug: String): Boolean =
         REPO_SLUG_REGEX.matches(repoSlug.trim())
+
+    fun formatVersionLabel(tagName: String): String {
+        val clean = tagName.trim()
+        if (clean.isEmpty()) return ""
+        return when {
+            SEMVER_TAG_REGEX.matches(clean) || SINGLE_NUMBER_TAG_REGEX.matches(clean) -> {
+                if (clean.startsWith("v", ignoreCase = true)) "v${clean.drop(1)}" else "v$clean"
+            }
+            else -> clean
+        }
+    }
 
     fun parseLatestRelease(
         jsonBody: String,
@@ -121,7 +138,7 @@ object BingrUpdateParser {
         return null
     }
 
-    private fun isSafeHttpsUrl(url: String): Boolean =
+    internal fun isSafeHttpsUrl(url: String): Boolean =
         url.startsWith("https://", ignoreCase = true)
 
     private fun sanitizeReleaseNotes(rawBody: String): String {
@@ -137,81 +154,164 @@ object BingrUpdateParser {
 }
 
 /**
- * Lightweight, throttled GitHub Releases update checker that runs off the main thread
- * and fails silently on network, rate-limit, or parsing errors.
+ * Unthrottled GitHub Releases update checker that runs off the main thread on every cold launch.
+ *
+ * State persistence guarantees:
+ * - Saves check metadata and updates cached release info only when GitHub returns HTTP 200 with valid JSON.
+ * - Keeps the last discovered update cached in SharedPreferences so the top banner stays visible
+ *   immediately on launch and during temporary offline periods.
+ * - Automatically clears stale cache once the user installs the update or GitHub confirms no newer release.
  */
 class BingrUpdateChecker(
-    private val context: Context,
+    context: Context,
     private val repoSlug: String,
     private val installedVersionCode: Int,
     private val installedVersionName: String,
-    private val throttleIntervalMs: Long = DEFAULT_THROTTLE_INTERVAL_MS,
+    private val releaseJsonFetcher: (urlString: String, versionName: String) -> String? = ::defaultFetchLatestReleaseJson,
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    suspend fun checkForUpdateIfDue(
+    /**
+     * Returns the cached update if it is still newer than the installed app version.
+     * Clears any stale cached entry automatically after an in-place upgrade.
+     */
+    fun getCachedUpdate(): GitHubReleaseUpdate? {
+        val cachedTag = prefs.getString(KEY_CACHED_TAG_NAME, null)?.trim().orEmpty()
+        val cachedUrl = prefs.getString(KEY_CACHED_DOWNLOAD_URL, null)?.trim().orEmpty()
+        if (cachedTag.isEmpty() || !BingrUpdateParser.isSafeHttpsUrl(cachedUrl)) {
+            return null
+        }
+
+        if (!BingrUpdateParser.isRemoteNewer(cachedTag, installedVersionCode, installedVersionName)) {
+            clearCachedUpdate()
+            return null
+        }
+
+        val cachedTitle = prefs.getString(KEY_CACHED_DISPLAY_TITLE, null)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: cachedTag
+        val cachedNotes = prefs.getString(KEY_CACHED_RELEASE_NOTES, null).orEmpty()
+        val isDirectApk = prefs.getBoolean(KEY_CACHED_IS_DIRECT_APK, false)
+
+        return GitHubReleaseUpdate(
+            tagName = cachedTag,
+            displayTitle = cachedTitle,
+            releaseNotes = cachedNotes,
+            downloadUrl = cachedUrl,
+            isDirectApkAsset = isDirectApk,
+        )
+    }
+
+    /**
+     * Checks GitHub Releases without throttling.
+     *
+     * Returns:
+     * - The fresh [GitHubReleaseUpdate] on HTTP 200 when a newer release exists (and caches it).
+     * - `null` on HTTP 200 when the installed app is already up to date (and clears any cached entry).
+     * - The cached [GitHubReleaseUpdate] (if still newer) when offline or on HTTP/network/parse errors,
+     *   without updating [KEY_LAST_CHECK_MS].
+     */
+    suspend fun checkForUpdate(
         isOnline: Boolean,
         nowMs: Long = System.currentTimeMillis(),
     ): GitHubReleaseUpdate? {
-        if (!isOnline) return null
+        if (!isOnline) return getCachedUpdate()
 
         val cleanSlug = repoSlug.trim()
-        if (!BingrUpdateParser.isValidRepoSlug(cleanSlug)) return null
-
-        val lastCheckMs = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
-        if (lastCheckMs > 0L && nowMs - lastCheckMs < throttleIntervalMs) {
-            return null
-        }
+        if (!BingrUpdateParser.isValidRepoSlug(cleanSlug)) return getCachedUpdate()
 
         return withContext(Dispatchers.IO) {
             try {
                 val apiUrl = "https://api.github.com/repos/$cleanSlug/releases/latest"
-                val body = fetchLatestReleaseJson(apiUrl, installedVersionName)
-                if (body.isNullOrBlank()) return@withContext null
-                if (runCatching { JSONObject(body) }.isFailure) return@withContext null
+                val body = releaseJsonFetcher(apiUrl, installedVersionName)
+                if (body.isNullOrBlank()) return@withContext getCachedUpdate()
 
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return@withContext getCachedUpdate()
+
+                // Persist last successful check timestamp only on HTTP 200 with valid JSON.
                 prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
 
-                BingrUpdateParser.parseLatestRelease(
+                val parsed = BingrUpdateParser.parseLatestRelease(
                     jsonBody = body,
                     installedVersionCode = installedVersionCode,
                     installedVersionName = installedVersionName,
                 )
+                if (parsed != null) {
+                    saveCachedUpdate(parsed)
+                    return@withContext parsed
+                }
+
+                // Clear cached update only when HTTP 200 confirms the latest published release is not newer.
+                val tagName = json.optString("tag_name").trim()
+                val isDraft = json.optBoolean("draft", false)
+                if (!isDraft && tagName.isNotEmpty() &&
+                    !BingrUpdateParser.isRemoteNewer(tagName, installedVersionCode, installedVersionName)
+                ) {
+                    clearCachedUpdate()
+                    return@withContext null
+                }
+
+                getCachedUpdate()
             } catch (_: Exception) {
-                null
+                getCachedUpdate()
             }
         }
     }
 
-    private fun fetchLatestReleaseJson(urlString: String, versionName: String): String? {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-                setRequestProperty("User-Agent", "Bingr-Android/$versionName")
-            }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                null
-            } else {
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    reader.readText()
-                }
-            }
-        } finally {
-            connection?.disconnect()
-        }
+    private fun saveCachedUpdate(update: GitHubReleaseUpdate) {
+        prefs.edit()
+            .putString(KEY_CACHED_TAG_NAME, update.tagName)
+            .putString(KEY_CACHED_DISPLAY_TITLE, update.displayTitle)
+            .putString(KEY_CACHED_RELEASE_NOTES, update.releaseNotes)
+            .putString(KEY_CACHED_DOWNLOAD_URL, update.downloadUrl)
+            .putBoolean(KEY_CACHED_IS_DIRECT_APK, update.isDirectApkAsset)
+            .apply()
+    }
+
+    private fun clearCachedUpdate() {
+        prefs.edit()
+            .remove(KEY_CACHED_TAG_NAME)
+            .remove(KEY_CACHED_DISPLAY_TITLE)
+            .remove(KEY_CACHED_RELEASE_NOTES)
+            .remove(KEY_CACHED_DOWNLOAD_URL)
+            .remove(KEY_CACHED_IS_DIRECT_APK)
+            .apply()
     }
 
     companion object {
-        private const val PREFS_NAME = "bingr_update_checker"
-        private const val KEY_LAST_CHECK_MS = "last_check_ms"
+        internal const val PREFS_NAME = "bingr_update_checker"
+        internal const val KEY_LAST_CHECK_MS = "last_check_ms"
+        private const val KEY_CACHED_TAG_NAME = "cached_tag_name"
+        private const val KEY_CACHED_DISPLAY_TITLE = "cached_display_title"
+        private const val KEY_CACHED_RELEASE_NOTES = "cached_release_notes"
+        private const val KEY_CACHED_DOWNLOAD_URL = "cached_download_url"
+        private const val KEY_CACHED_IS_DIRECT_APK = "cached_is_direct_apk"
         private const val CONNECT_TIMEOUT_MS = 6_000
         private const val READ_TIMEOUT_MS = 6_000
-        const val DEFAULT_THROTTLE_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
+
+        private fun defaultFetchLatestReleaseJson(urlString: String, versionName: String): String? {
+            var connection: HttpURLConnection? = null
+            return try {
+                connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    setRequestProperty("User-Agent", "Bingr-Android/$versionName")
+                }
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    null
+                } else {
+                    connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        reader.readText()
+                    }
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }
     }
 }

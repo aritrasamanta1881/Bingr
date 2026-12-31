@@ -54,4 +54,5 @@
 ## Notes
 
 - Clearing app data or uninstalling the app removes local cookies on your phone, but it will **not** automatically log out old device sessions inside your Bingr account settings—remove unused sessions manually from the website if needed.
+- **App closes during playback (Realme / Oppo / OnePlus / Vivo):** If the app closes unexpectedly while playing videos in the embedded player, go to **App Info → Battery usage** and switch from **Smart mode** to **Allow background activity**.
 - Found a bug or have feedback? [Open an issue on GitHub](https://github.com/aritrasamanta1881/Bingr/issues).

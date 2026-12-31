@@ -277,7 +277,7 @@ jobs:
             exit 1
           fi
 
-          RELEASE_TAG="v1.1.3"
+          RELEASE_TAG="v1.2.0"
           RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
 
           NOTES_FILE="$(mktemp "${RUNNER_TEMP}/release-notes.XXXXXX.md")"

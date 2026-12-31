@@ -54,37 +54,56 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateSystemBarsForFullscreen(inFullscreen: Boolean) {
+        if (isFinishing || isDestroyed || isChangingConfigurations) return
+
         val wasFullscreen = isInFullscreenVideo
         isInFullscreenVideo = inFullscreen
 
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        if (inFullscreen) {
-            if (!wasFullscreen) {
-                previousRequestedOrientation = requestedOrientation
+            if (inFullscreen) {
+                if (!wasFullscreen) {
+                    previousRequestedOrientation = requestedOrientation
+                }
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                if (!isFinishing && !isDestroyed && !isChangingConfigurations) {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                resetScreenBrightnessToSystem()
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                if (wasFullscreen && !isFinishing && !isDestroyed && !isChangingConfigurations) {
+                    requestedOrientation = previousRequestedOrientation
+                    previousRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
             }
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            if (wasFullscreen) {
-                requestedOrientation = previousRequestedOrientation
-                previousRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun resetScreenBrightnessToSystem() {
+        runCatching {
+            val attrs = window.attributes ?: return
+            if (attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
             }
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && isInFullscreenVideo) {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (hasFocus && isInFullscreenVideo && !isFinishing && !isDestroyed && !isChangingConfigurations) {
+            runCatching {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -126,7 +145,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        runCatching { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        resetScreenBrightnessToSystem()
         pendingFilePathCallback?.onReceiveValue(null)
         pendingFilePathCallback = null
         super.onDestroy()
